@@ -139,6 +139,97 @@ Get-ChildItem "$env:USERPROFILE\.cache\huggingface\hub" `
   -Filter *.gguf -Recurse
 ```
 
+### 3. Descargar los modelos
+
+Instala Hugging Face CLI si aun no existe:
+
+```powershell
+python -m pip install --upgrade huggingface_hub
+huggingface-cli login
+```
+
+Descarga el modelo de chat:
+
+```powershell
+huggingface-cli download `
+  ggml-org/gemma-4-E2B-it-GGUF `
+  gemma-4-E2B-it-Q8_0.gguf `
+  --local-dir C:\Tools\models
+```
+
+Descarga el modelo de embeddings:
+
+```powershell
+huggingface-cli download `
+  ggml-org/embeddinggemma-300M-GGUF `
+  embeddinggemma-300M-Q8_0.gguf `
+  --local-dir C:\Tools\models
+```
+
+Resultado esperado:
+
+```text
+C:\Tools\models\gemma-4-E2B-it-Q8_0.gguf
+C:\Tools\models\embeddinggemma-300M-Q8_0.gguf
+```
+
+### 4. Inicializar llama-server
+
+Chat con CUDA:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" `
+  --model "C:\Tools\models\gemma-4-E2B-it-Q8_0.gguf" `
+  --host 127.0.0.1 `
+  --port 9931 `
+  --device CUDA0 `
+  --n-gpu-layers 99 `
+  --main-gpu 0 `
+  --jinja
+```
+
+Embeddings con CUDA:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" `
+  --model "C:\Tools\models\embeddinggemma-300M-Q8_0.gguf" `
+  --host 127.0.0.1 `
+  --port 9932 `
+  --device CUDA0 `
+  --n-gpu-layers 99 `
+  --main-gpu 0 `
+  --embedding `
+  --pooling cls
+```
+
+Chat sin CUDA:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" `
+  --model "C:\Tools\models\gemma-4-E2B-it-Q8_0.gguf" `
+  --host 127.0.0.1 `
+  --port 9931 `
+  --jinja
+```
+
+Embeddings sin CUDA:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" `
+  --model "C:\Tools\models\embeddinggemma-300M-Q8_0.gguf" `
+  --host 127.0.0.1 `
+  --port 9932 `
+  --embedding `
+  --pooling cls
+```
+
+Verifica los servidores:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:9931/v1/models
+Invoke-RestMethod http://127.0.0.1:9932/v1/models
+```
+
 ## Estado actual
 
 Esta entrega integra completamente el primer flujo:
