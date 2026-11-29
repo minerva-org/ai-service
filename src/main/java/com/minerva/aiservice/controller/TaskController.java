@@ -9,6 +9,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.http.MediaType;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.minerva.aiservice.dto.TaskDtos;
@@ -28,6 +31,21 @@ public class TaskController {
         try {
             return ResponseEntity.status(HttpStatus.ACCEPTED)
                     .body(taskStore.create(request));
+        } catch (TaskStoreService.InvalidTaskRequestException exception) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_CONTENT,
+                    exception.getMessage());
+        }
+    }
+
+    @PostMapping(
+            value = "/document-extract",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<TaskDtos.CreateResponse> createDocumentExtraction(
+            @RequestPart("file") MultipartFile file) {
+        try {
+            return ResponseEntity.status(HttpStatus.ACCEPTED)
+                    .body(taskStore.createDocumentExtraction(file));
         } catch (TaskStoreService.InvalidTaskRequestException exception) {
             throw new ResponseStatusException(
                     HttpStatus.UNPROCESSABLE_CONTENT,

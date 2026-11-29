@@ -22,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.minerva.aiservice.dto.CurriculumGenerationRequest;
 import com.minerva.aiservice.dto.CurriculumGenerationResponse;
+import com.minerva.aiservice.dto.DocumentExtractionResponse;
 import com.minerva.aiservice.dto.QuizGenerationRequest;
 import com.minerva.aiservice.dto.QuizGenerationResponse;
 import com.minerva.aiservice.dto.TaskDtos;
@@ -40,14 +41,17 @@ public class TaskStoreService {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final CurriculumGenerationService curriculumGenerationService;
     private final QuizGenerationService quizGenerationService;
+    private final DocumentExtractionService documentExtractionService;
     private final ObjectMapper objectMapper;
 
     public TaskStoreService(
             CurriculumGenerationService curriculumGenerationService,
             QuizGenerationService quizGenerationService,
+            DocumentExtractionService documentExtractionService,
             ObjectMapper objectMapper) {
         this.curriculumGenerationService = curriculumGenerationService;
         this.quizGenerationService = quizGenerationService;
+        this.documentExtractionService = documentExtractionService;
         this.objectMapper = objectMapper;
     }
 
@@ -88,6 +92,53 @@ public class TaskStoreService {
                 runQuizTask(record, request.datos());
             } else {
                 runCurriculumTask(record, request.datos());
+            }
+        });
+        record.future = future;
+        return new TaskDtos.CreateResponse(tareaId);
+    }
+
+    public TaskDtos.CreateResponse createDocumentExtraction(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new InvalidTaskRequestException(
+                    "El documento para extraer es obligatorio.");
+        }
+        String tareaId = UUID.randomUUID().toString();
+        TaskRecord record = new TaskRecord(
+                tareaId,
+                "DOCUMENT_EXTRACTION",
+                "EN_COLA",
+                "Documento recibido",
+                null,
+                null,
+                Instant.now().plusSeconds(TTL_SECONDS),
+                null);
+        tasks.put(tareaId, record);
+        Future<?> future = executor.submit(() -> {
+            update(record.tareaId, "PROCESANDO",
+                    "Extrayendo estructura curricular", null, null);
+            try {
+                DocumentExtractionResponse response =
+                        documentExtractionService.extract(
+                                file,
+                                message -> update(
+                                        record.tareaId,
+                                        "PROCESANDO",
+                                        message,
+                                        null,
+                                        null));
+                update(record.tareaId, "COMPLETADA",
+                        "Extraccion terminada", null, response);
+            } catch (RuntimeException exception) {
+                LOGGER.log(Level.WARNING,
+                        "DOCUMENT_EXTRACTION_ERROR: tareaId={0}, tipoError={1}, mensaje={2}",
+                        new Object[]{record.tareaId,
+                                exception.getClass().getSimpleName(),
+                                exception.getMessage()});
+                update(record.tareaId, "ERROR",
+                        "La extraccion termino con un error",
+                        exception.getMessage(),
+                        null);
             }
         });
         record.future = future;
@@ -209,7 +260,18 @@ public class TaskStoreService {
             throw new InvalidTaskRequestException(
                     "No hay conceptos con contenido relacionado.");
         }
-        return new QuizGenerationRequest(prompt, concepts);
+        List<QuizGenerationRequest.ContextInput> context = new ArrayList<>();
+        JsonNode ragContext = datos.get("contextoRag");
+        if (ragContext != null && ragContext.isArray()) {
+            for (JsonNode item : ragContext) {
+                String source = text(item, "source");
+                String content = text(item, "text");
+                if (!source.isBlank() && !content.isBlank()) {
+                    context.add(new QuizGenerationRequest.ContextInput(source, content));
+                }
+            }
+        }
+        return new QuizGenerationRequest(prompt, concepts, context);
     }
 
     private void collectEligibleQuizConcepts(

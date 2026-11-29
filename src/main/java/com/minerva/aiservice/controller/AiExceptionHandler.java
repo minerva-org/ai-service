@@ -134,6 +134,15 @@ public class AiExceptionHandler {
                 exception.getMessage());
     }
 
+    @ExceptionHandler(DocumentTextExtractor.DocumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleDocumentTypeMismatch(
+            DocumentTextExtractor.DocumentTypeMismatchException exception) {
+        LOGGER.log(Level.INFO, "AI_SERVICE_DOCUMENT_TYPE_MISMATCH");
+        return error(HttpStatusCode.valueOf(415),
+                "DOCUMENT_TYPE_MISMATCH",
+                exception.getMessage());
+    }
+
     @ExceptionHandler(DocumentTextExtractor.NoExtractableTextException.class)
     public ResponseEntity<Map<String, Object>> handleNoDocumentText(
             DocumentTextExtractor.NoExtractableTextException exception) {

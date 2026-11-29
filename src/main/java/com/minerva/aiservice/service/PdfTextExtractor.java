@@ -83,15 +83,30 @@ public class PdfTextExtractor {
             if (document.isEncrypted()) {
                 throw new InvalidPdfException("Encrypted PDFs are not supported.");
             }
-            String text = new PDFTextStripper().getText(document).strip();
+            StringBuilder structured = new StringBuilder();
+            for (int pageNumber = 1;
+                    pageNumber <= document.getNumberOfPages();
+                    pageNumber++) {
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setStartPage(pageNumber);
+                stripper.setEndPage(pageNumber);
+                String pageText = stripper.getText(document).strip();
+                if (!pageText.isBlank()) {
+                    if (!structured.isEmpty()) {
+                        structured.append("\n\n");
+                    }
+                    structured.append("## Pagina ")
+                            .append(pageNumber)
+                            .append("\n\n")
+                            .append(pageText);
+                }
+            }
+            String text = structured.toString().strip();
             LOGGER.log(Level.INFO,
                     "EXTRACCION_PDF: pdfs={0}, paginas={1}, caracteresExtraidos={2}",
                     new Object[]{1, document.getNumberOfPages(), text.length()});
             if (text.isBlank()) {
                 throw new NoExtractableTextException("PDF has no selectable text; OCR is not supported.");
-            }
-            if (text.length() > properties.limits().maxExtractedCharacters()) {
-                throw new PdfTextTooLargeException("Extracted PDF text exceeds the configured limit.");
             }
             return text;
         } catch (IOException exception) {

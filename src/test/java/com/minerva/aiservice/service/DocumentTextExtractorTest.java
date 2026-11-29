@@ -58,8 +58,9 @@ class DocumentTextExtractorTest {
     }
 
     @Test
-    void rejectsMalformedDocxAsAnInvalidDocument() {
-        assertThrows(DocumentTextExtractor.InvalidDocumentException.class,
+    void rejectsMalformedDocxAsTypeMismatch() {
+        // Bytes sin firma ZIP: el contenido real no corresponde a un DOCX
+        assertThrows(DocumentTextExtractor.DocumentTypeMismatchException.class,
                 () -> extractor.extract(new MockMultipartFile(
                         "file", "malformado.docx",
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -67,13 +68,35 @@ class DocumentTextExtractorTest {
     }
 
     @Test
-    void rejectsDocxExceedingConfiguredUploadLimitBeforeReading() throws Exception {
-        var file = mock(org.springframework.web.multipart.MultipartFile.class);
-        when(file.isEmpty()).thenReturn(false);
-        when(file.getOriginalFilename()).thenReturn("plan.docx");
-        when(file.getSize()).thenReturn(1024L * 1024L + 1);
+    void rejectsDocumentWhoseContentDoesNotMatchExtension() {
+        var error = assertThrows(
+                DocumentTextExtractor.DocumentTypeMismatchException.class,
+                () -> extractor.extract(new MockMultipartFile(
+                        "file",
+                        "plan.pdf",
+                        "application/pdf",
+                        "texto no pdf".getBytes())));
 
-        assertThrows(ResponseStatusException.class, () -> extractor.extract(file));
-        verify(file, org.mockito.Mockito.never()).getInputStream();
+        assertTrue(error.getMessage().contains("no coincide"));
+    }
+
+    @Test
+    void rejectsDocumentOverConfiguredSizeLimit() throws Exception {
+        byte[] content = new byte[1024 * 1024 + 1];
+        content[0] = '%';
+        content[1] = 'P';
+        content[2] = 'D';
+        content[3] = 'F';
+        content[4] = '-';
+
+        var file = new MockMultipartFile(
+                "file",
+                "plan.pdf",
+                "application/pdf",
+                content);
+
+        assertThrows(ResponseStatusException.class, () -> extractor.extractForRag(file));
+        verify(pdfExtractor, org.mockito.Mockito.never()).extract(
+                org.mockito.ArgumentMatchers.any(byte[].class));
     }
 }

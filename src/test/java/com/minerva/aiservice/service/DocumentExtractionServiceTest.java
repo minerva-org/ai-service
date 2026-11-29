@@ -63,9 +63,36 @@ class DocumentExtractionServiceTest {
         assertEquals("Igualdad",
                 result.units().get(0).topics().get(0).concepts().get(0).name());
         verify(ollama).generateStructured(
-                contains("Cada unidad distinta debe ser un"),
+                contains("unidad -> tema -> concepto"),
                 contains("Unidad Algebra"),
                 eq(DocumentExtractionSchema.schema()));
+    }
+
+    @Test
+    void keepsNumberedUnitsAndRemovesPlaceholderNodes() {
+        when(ollama.generateStructured(anyString(), anyString(), anyMap())).thenReturn("""
+                {"units":[
+                  {"name":"Unidad 1","topics":[
+                    {"name":"Fundamentos","concepts":[
+                      {"name":"Direcciones IP"},
+                      {"name":"el primero"}
+                    ]}
+                  ]},
+                  {"name":"Unidad 2","topics":[
+                    {"name":"el tercer y cuarto","concepts":[
+                      {"name":"Concepto ficticio"}
+                    ]}
+                  ]}
+                ]}
+                """);
+
+        DocumentExtractionResponse result = service.extract(file);
+
+        assertEquals(1, result.units().size());
+        assertEquals("Unidad 1", result.units().get(0).name());
+        assertEquals(1, result.units().get(0).topics().size());
+        assertEquals("Direcciones IP",
+                result.units().get(0).topics().get(0).concepts().get(0).name());
     }
 
     @Test

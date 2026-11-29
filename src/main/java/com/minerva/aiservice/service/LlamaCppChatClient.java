@@ -1,0 +1,154 @@
+package com.minerva.aiservice.service;
+
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@Service
+@ConditionalOnProperty(name = "ai.provider", havingValue = "llama-cpp")
+@Primary
+public class LlamaCppChatClient implements AiModelClient {
+    private static final Logger LOGGER =
+            Logger.getLogger(LlamaCppChatClient.class.getName());
+    private final RestClient restClient;
+    private final ObjectMapper objectMapper;
+    private final String model;
+
+    public LlamaCppChatClient(
+            ObjectMapper objectMapper,
+            @Value("${ai.llamacpp.chat-base-url}") String baseUrl,
+            @Value("${ai.llamacpp.chat-model:gemma-chat}") String model,
+            @Value("${ai.llamacpp.timeout:180s}") Duration timeout) {
+        this.objectMapper = objectMapper;
+        this.model = model;
+        JdkClientHttpRequestFactory requestFactory =
+                new JdkClientHttpRequestFactory(
+                        HttpClient.newBuilder()
+                                .connectTimeout(Duration.ofSeconds(10))
+                                .build());
+        requestFactory.setReadTimeout(timeout);
+        this.restClient = RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(requestFactory)
+                .build();
+    }
+
+    @Override
+    public String provider() {
+        return "llama-cpp";
+    }
+
+    @Override
+    public String model() {
+        return model;
+    }
+
+    @Override
+    public boolean isConfiguredModelAvailable() {
+        try {
+            JsonNode response = restClient.get()
+                    .uri("/models")
+                    .retrieve()
+                    .body(JsonNode.class);
+            return response != null
+                    && response.path("data").isArray();
+        } catch (RestClientException exception) {
+            throw new ProviderUnavailableException(
+                    "LlamaCppChat no está disponible.",
+                    exception);
+        }
+    }
+
+    @Override
+    public <T> T generateJson(
+            String systemPrompt,
+            String userPrompt,
+            Class<T> responseType) {
+        String content = generate(systemPrompt, userPrompt, null);
+        try {
+            return objectMapper.readValue(content, responseType);
+        } catch (JacksonException exception) {
+            throw new InvalidModelResponseException(
+                    "LlamaCppChat devolvió JSON inválido.",
+                    exception);
+        }
+    }
+
+    @Override
+    public String generateStructured(
+            String systemPrompt,
+            String userPrompt,
+            Map<String, Object> schema) {
+        Map<String, Object> format = Map.of(
+                "type", "json_schema",
+                "json_schema", Map.of(
+                        "name", "minerva_response",
+                        "strict", true,
+                        "schema", schema));
+        return generate(systemPrompt, userPrompt, format);
+    }
+
+    private String generate(
+            String systemPrompt,
+            String userPrompt,
+            Object responseFormat) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("model", model);
+        body.put("messages", List.of(
+                Map.of("role", "system", "content", systemPrompt),
+                Map.of("role", "user", "content", userPrompt)));
+        body.put("stream", false);
+        body.put("temperature", 0.1);
+        body.put("max_tokens", 2048);
+        if (responseFormat != null) {
+            body.put("response_format", responseFormat);
+        }
+
+        try {
+            long startedAt = System.nanoTime();
+            LOGGER.log(Level.INFO,
+                    "LLAMA_CPP_CHAT_SOLICITUD: modelo={0}, promptChars={1}, systemChars={2}",
+                    new Object[]{model, userPrompt.length(), systemPrompt.length()});
+            JsonNode response = restClient.post()
+                    .uri("/chat/completions")
+                    .body(body)
+                    .retrieve()
+                    .body(JsonNode.class);
+            JsonNode content = response == null
+                    ? null
+                    : response.path("choices").path(0).path("message").path("content");
+            if (content == null || content.isNull() || content.asText().isBlank()) {
+                throw new InvalidModelResponseException(
+                        "LlamaCppChat devolvió una respuesta vacía.");
+            }
+            LOGGER.log(Level.INFO,
+                    "LLAMA_CPP_CHAT_RESPUESTA: modelo={0}, respuestaChars={1}, duracionMs={2}",
+                    new Object[]{model,
+                            content.asText().length(),
+                            (System.nanoTime() - startedAt) / 1_000_000});
+            return content.asText();
+        } catch (RestClientException exception) {
+            LOGGER.log(Level.SEVERE,
+                    "LLAMA_CPP_CHAT_ERROR: modelo={0}, detalle={1}",
+                    new Object[]{model, exception.getMessage()});
+            throw new ProviderUnavailableException(
+                    "LlamaCppChat no está disponible.",
+                    exception);
+        }
+    }
+}

@@ -42,6 +42,8 @@ public class QuizGenerationService {
                   con el contenido de ese concepto; no uses conocimiento externo ni datos de otros conceptos.
                 - Copia en "evidence" un fragmento literal y suficiente del contenido recibido para demostrar
                   la relación. No parafrasees "evidence".
+                - Si la solicitud incluye "context", úsalo como evidencia adicional: son fragmentos
+                  recuperados de los documentos fuente del curso, cada uno con su campo "source".
                 - Cada pregunta debe tener exactamente una respuesta correcta.
                 - Las opciones correctas deben basarse directamente en el contenido relacionado
                   de los conceptos recibidos.

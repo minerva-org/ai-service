@@ -27,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 class TaskStoreServiceTest {
     private CurriculumGenerationService curriculumService;
     private QuizGenerationService quizService;
+    private DocumentExtractionService documentExtractionService;
     private TaskStoreService store;
     private ObjectMapper mapper;
 
@@ -35,7 +36,12 @@ class TaskStoreServiceTest {
         mapper = new ObjectMapper();
         curriculumService = mock(CurriculumGenerationService.class);
         quizService = mock(QuizGenerationService.class);
-        store = new TaskStoreService(curriculumService, quizService, mapper);
+        documentExtractionService = mock(DocumentExtractionService.class);
+        store = new TaskStoreService(
+                curriculumService,
+                quizService,
+                documentExtractionService,
+                mapper);
     }
 
     @AfterEach

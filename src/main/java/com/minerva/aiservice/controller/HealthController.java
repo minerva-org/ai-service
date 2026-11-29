@@ -21,10 +21,14 @@ public class HealthController {
     @GetMapping("/health")
     public ResponseEntity<HealthResponse> health() {
         try {
-            if (aiModelClient.isConfiguredModelAvailable()) {
+            boolean chatAvailable = aiModelClient.isConfiguredModelAvailable();
+            if (chatAvailable) {
                 return ResponseEntity.ok(new HealthResponse("UP", aiModelClient.model()));
             }
         } catch (AiModelClient.ProviderException exception) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new HealthResponse("DOWN", aiModelClient.model()));
+        } catch (RuntimeException exception) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(new HealthResponse("DOWN", aiModelClient.model()));
         }

@@ -1,477 +1,498 @@
 # Minerva AI-Service
 
-Servicio Spring Boot privado para desglosar documentos PDF, generar preguntas de quiz e interpretar contexto estadístico preparado por Minerva. Ollama y el modelo se ejecutan en el host; el servicio no accede a PostgreSQL ni a S3/MinIO.
+Servicio privado de IA construido con Spring Boot. Atiende operaciones de
+Minerva API sin exponer PostgreSQL, MinIO ni credenciales internas.
 
-## Requisitos
+La integración actual combina dos proveedores locales separados:
 
-- Java 25.
-- Maven 3.9 o posterior.
-- Ollama con el modelo configurado disponible, o una clave de API de Anthropic si se selecciona Claude.
-- Minerva API autentica al usuario y autoriza el ámbito antes de llamar a este servicio.
+- `llama.cpp Chat`: genera y transforma JSON curricular.
+- `llama.cpp Embeddings`: convierte fragmentos y nombres curriculares en vectores.
+- Ollama y Claude: proveedores alternativos conservados en el código.
 
-## Configuración local en Windows
+## Instalación completa en Windows
 
-Desde PowerShell en la raíz del proyecto:
+### Requisitos
 
-```powershell
-Copy-Item .env.example .env
-```
+- Windows x64.
+- Java 25 o compatible con el proyecto.
+- Maven 3.9 o posterior disponible en `PATH`.
+- NVIDIA y un controlador actualizado si se usará CUDA.
+- Espacio para los modelos GGUF y los ejecutables llama.cpp.
 
-Genera un secreto de al menos 32 caracteres y colócalo en `AI_SERVICE_API_KEY` dentro de `.env`. Minerva API deberá enviar el mismo valor en el header `X-AI-Service-Key`. No compartas ni subas el `.env`.
-
-Configuración predeterminada: Ollama en `http://127.0.0.1:11434`, modelo `qwen3:8b`, AI-Service en el puerto `8000`. La Minerva API en Docker Desktop puede acceder al AI-Service del host mediante `http://host.docker.internal:8000`.
-
-Para usar Claude, configura `AI_PROVIDER=claude`, `ANTHROPIC_API_KEY` y, si hace falta, `ANTHROPIC_MODEL`. El modelo predeterminado es `claude-sonnet-4-5-20250929`. La clave solo debe existir como variable de entorno o en `.env`; nunca la incluyas en el frontend ni en el repositorio. Claude recibe el texto del documento a través de la API de Anthropic. Verifica que ese tratamiento sea aceptable para los datos de Minerva antes de activarlo.
-
-Inicia el servicio:
+Comprueba Java y Maven:
 
 ```powershell
-mvn spring-boot:run
+java -version
+mvn -version
 ```
 
-El servidor escucha en las interfaces del host para aceptar la conexión desde Docker. Mantén el puerto 8000 bloqueado a redes no confiables en Windows Firewall. No abras puertos del router ni publiques este servicio u Ollama mediante Tailscale Funnel.
+### 1. Instalar llama.cpp
 
-## API
+Descarga el paquete oficial desde los releases de llama.cpp:
 
-### Estado del modelo
+- https://github.com/ggml-org/llama.cpp/releases
 
-`GET /health` consulta Ollama y confirma que el modelo configurado esté instalado. Devuelve `200` si está disponible y `503` si Ollama no responde o falta el modelo. El endpoint no requiere la clave interna; restríngele el acceso mediante la red/firewall.
-
-### Desglosar PDF
-
-`POST /documents/extract`
-
-Requiere `X-AI-Service-Key` y `multipart/form-data` con campo `file`. Acepta PDF y DOCX de hasta 10 MiB y devuelve `units → topics → concepts`. Con Claude, los PDF se envían como documentos nativos (hasta 100 páginas), preservando tablas e imágenes; los DOCX se convierten a texto porque la API no acepta DOCX como documento binario. Ollama recibe texto extraído. El modelo analiza la entrada completa en una sola llamada, no agrega conocimientos externos y la respuesta solo se devuelve si cumple el esquema. Una respuesta truncada o incompleta genera un error; no se reintenta ni se devuelve JSON parcial.
-
-La extracción conserva cada unidad curricular de nivel superior como una unidad independiente y asigna sus temas y conceptos a esa unidad; no agrupa varias unidades bajo una unidad genérica.
-
-### Generar quiz
-
-`POST /quizzes/generate`
-
-Requiere `X-AI-Service-Key`. Recibe un JSON con `prompt` y `concepts`; devuelve preguntas con opciones y exactamente una opción correcta por pregunta.
-
-### Interpretar estadísticas
-
-`POST /statistics/interpret`
-
-Requiere `X-AI-Service-Key`. Recibe `prompt` y `screenContext` ya autorizado y agregado por Minerva. El modelo interpreta únicamente ese contexto; no accede a datos ni inventa métricas.
-
-La clave de servicio es solo para comunicación backend-a-backend. Los usuarios finales no reciben esta clave. Minerva mantiene la autenticación y autorización por materia, grupo, plantel e institución.
-
-### Generar cambios temporales de currículo
-
-`POST /curriculum/generate`
-
-Requiere `X-AI-Service-Key` y `multipart/form-data` con:
-
-- `request`: JSON `application/json` con el grupo, el árbol temporal completo y las fuentes.
-- `files`: uno o más PDF asociados a las fuentes nuevas.
-
-Ejemplo de `request`:
-
-```json
-{
-  "grupoId": "GRP-1",
-  "materiaNombre": "Ingenieria de Software",
-  "arbol": {
-    "tipo": "materia",
-    "nombre": "Ingenieria de Software",
-    "origen": "materia",
-    "revisionEstado": "original",
-    "hijos": []
-  },
-  "fuentes": [
-    {
-      "documentoId": "DOC-101",
-      "checksumSha256": "abc123",
-      "nombre": "guia-scrum.pdf"
-    }
-  ],
-  "fuentesProcesadas": [],
-  "modoFusion": "conservadora"
-}
-```
-
-La operación no persiste cambios. Devuelve `persistido: false` y un árbol temporal completo.
-
-Los nodos y contenidos agregados por IA incluyen:
-
-```json
-{
-  "origen": "ia",
-  "revisionEstado": "pendiente_revision"
-}
-```
-
-La IA conserva los nodos originales y solo agrega o alimenta contenido. No elimina, desactiva ni reemplaza nodos existentes.
-Al generar cambios, utiliza la ruta curricular completa de cada nodo para asignar temas y conceptos a la unidad correcta, sin mezclar ramas de unidades distintas.
-
-Solo se procesan fuentes que no aparezcan en `fuentesProcesadas`. Si una fuente ya fue procesada, debe volver a subirse para formar parte de una nueva ejecución.
-
-## Laboratorio de extraccion (DEV)
-
-El frontend accede mediante Minerva API; no publiques estos endpoints directamente.
-Ambos requieren `X-AI-Service-Key`:
-
-- `GET /laboratory/documents/prompts`: devuelve `prompts` (`role`, `instructions`,
-  `outputContract`), `model` y `maxPdfBytes`. Los valores iniciales viven en
-  `DocumentLaboratoryService`; editar las cajas no los modifica.
-- `POST /laboratory/documents/extract`: multipart con `file` (PDF) y `request`
-  (parte `application/json`):
-
-```json
-{
-  "sourceType": "STUDY_PLAN",
-  "prompts": {
-    "role": "Rol y reglas",
-    "instructions": "Instrucciones de extraccion",
-    "outputContract": "Estructura JSON y ejemplo"
-  }
-}
-```
-
-`sourceType` admite `STUDY_PLAN` (conservar estructura explicita) o
-`SOURCE_MATERIAL` (organizar contenido sin conocimientos externos).
-Cada capa es obligatoria y admite hasta 12000 caracteres. Se envia una sola
-peticion al proveedor configurado con las tres capas y el texto del PDF separado como fuente.
-
-El laboratorio utiliza JSON Schema en `format`, no solo `format: "json"`.
-El contrato fijo es `units[] -> name/topics[] -> name/concepts[] -> name`.
-Los nombres deben ser no vacios, no se permiten campos adicionales y cada
-unidad/tema debe tener hijos. `{"units":[]}` representa ausencia de contenido
-didactico identificable. Editar la tercera capa no cambia este contrato.
-
-La respuesta contiene `model`, `durationMs`, `rawOutput`, `tree` y
-`validationErrors`. Una salida valida devuelve HTTP 200; una salida malformada
-o incompatible devuelve HTTP 422 con `tree: null` y el diagnostico original.
-No se recorta ni repara la salida, ni se reintenta automaticamente. Validez
-estructural no implica fidelidad al documento.
-
-Se reutilizan los limites de PDF (10 MiB por defecto) y texto extraido
-(30000 caracteres por defecto). No hay OCR. No se guardan documentos, prompts
-editados ni arboles en disco, PostgreSQL o MinIO. Los endpoints normales de
-extraccion, quiz y estadisticas conservan su comportamiento.
-
-El modelo depende del entorno de AI-Service: por ejemplo,
-`OLLAMA_MODEL=qwen3:8b` en el servidor y `qwen3:4b` en desarrollo.
-
-
-
-# Flujo didáctico de Minerva
-
-Este documento valida la arquitectura propuesta para creación de materias,
-enriquecimiento de grupos con fuentes, generación de quizzes e interpretación
-estadística.
-
-## Resumen ejecutivo
-
-El diseño propuesto es consistente si se distingue entre **plantilla curricular**
-y **árbol activo de grupo**:
+Para NVIDIA RTX, descarga el paquete:
 
 ```text
-Materia
-└── Unidad
-    └── Tema
-        └── Concepto
-            └── Contenido base
-
-Grupo
-└── Copia de Unidad, Tema y Concepto
-    └── Contenido agregado por fuentes
-        └── Fuente
+Windows x64 (CUDA 12)
+llama-b<build>-bin-win-cuda-12.4-x64.zip
 ```
 
-- Unidad y tema son inmutables dentro del flujo de edición de una materia.
-- Concepto puede ser creado, renombrado o eliminado durante la revisión
-  asistida por IA.
-- El contenido pertenece al concepto y solo existe en el árbol del grupo.
-- El documento fuente se conserva en S3/MinIO y su contenido se representa
-  mediante fragmentos asociados a conceptos.
-- Una modificación realizada sobre un grupo no altera la materia original.
-- Toda operación pendiente de guardar vive temporalmente en el frontend.
-- El backend valida permisos, propiedad, integridad del JSON y consistencia
-  académica antes de persistir.
+Descarga también el paquete complementario de DLL:
+
+```text
+cudart-llama-bin-win-cuda-12.4-x64.zip
+```
+
+Para una computadora sin CUDA disponible, se puede descargar:
+
+```text
+Windows x64 (CPU)
+llama-b<build>-bin-win-cpu-x64.zip
+```
+
+Extrae ambos archivos CUDA en la misma carpeta, por ejemplo:
+
+```text
+C:\Tools\llama-cpp-cuda\
+```
+
+Después localiza:
+
+```text
+C:\Tools\llama-cpp-cuda\llama-server.exe
+```
+
+El archivo `llama-server.exe` debe quedar junto a:
+
+```text
+ggml-cuda.dll
+cudart64_12.dll
+cublas64_12.dll
+cublasLt64_12.dll
+```
+
+Para el paquete CPU sin GPU, el ejecutable puede estar en:
+
+```text
+C:\Tools\llama-cpp-cpu\llama-server.exe
+```
+
+Puedes localizarlo con PowerShell:
+
+```powershell
+Get-ChildItem C:\Tools -Filter llama-server.exe -Recurse
+```
+
+Verifica el ejecutable:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" --version
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" --help
+```
+
+### 2. Instalar los modelos GGUF
+
+Chat recomendado:
+
+```text
+ggml-org/gemma-4-E2B-it-GGUF
+```
+
+Cuantización utilizada actualmente:
+
+```text
+gemma-4-E2B-it-Q8_0.gguf
+```
+
+Embeddings recomendado:
+
+```text
+ggml-org/embeddinggemma-300M-GGUF
+```
+
+Cuantización utilizada actualmente:
+
+```text
+embeddinggemma-300M-Q8_0.gguf
+```
+
+Puedes descargar manualmente los `.gguf` desde Hugging Face o usar la caché
+de herramientas compatibles. Con el instalador actual, AI-Service necesita
+rutas locales completas de ambos archivos.
+
+Ejemplo de rutas reales:
+
+```text
+C:\Users\Usuario\.cache\huggingface\hub\models--ggml-org--gemma-4-E2B-it-GGUF\snapshots\<snapshot>\gemma-4-E2B-it-Q8_0.gguf
+```
+
+```text
+C:\Users\Usuario\.cache\huggingface\hub\models--ggml-org--embeddinggemma-300M-GGUF\snapshots\<snapshot>\embeddinggemma-300M-Q8_0.gguf
+```
+
+Puedes localizar todos los modelos con:
+
+```powershell
+Get-ChildItem "$env:USERPROFILE\.cache\huggingface\hub" `
+  -Filter *.gguf -Recurse
+```
+
+## Estado actual
+
+Esta entrega integra completamente el primer flujo:
+
+```text
+Documento de plan de estudio
+  -> validación de formato y contenido real
+  -> extraccion estructurada PDF/DOCX/PPTX/XLSX/texto
+  -> Markdown con paginas, hojas, diapositivas y tablas
+  -> chunking con intersección
+  -> llamadas de chat por fragmento
+  -> unión y validación unidad-tema-concepto
+  -> embedding de unidades, temas y conceptos
+  -> persistencia en PostgreSQL/pgvector
+```
+
+El resultado se muestra al usuario como propuesta editable antes de persistirlo.
+La persistencia de embeddings se realiza para el plan curricular de la materia.
+
+La integración RAG de fuentes dentro de grupos está preparada en el backend,
+pero no forma parte del flujo terminado de esta revisión.
 
 ## Arquitectura
 
 ```mermaid
 flowchart LR
-    WEB[Frontend React]
-    API[Minerva API]
-    AI[AI-Service]
-    DB[(PostgreSQL)]
-    S3[(S3 / MinIO)]
-    OLLAMA[Ollama]
+    Browser[Frontend] --> API[Minerva Spring Boot API]
+    API -->|X-AI-Service-Key| AI[Minerva AI-Service]
+    AI --> Chat[llama.cpp Chat :9931]
+    AI --> Embed[llama.cpp Embeddings :9932]
+    API --> DB[(PostgreSQL + pgvector)]
+    API --> S3[(MinIO/S3)]
 
-    WEB -->|JWT y payload JSON| API
-    WEB -->|PDF temporal mediante API| API
-    API -->|PDF y prompts| AI
-    AI --> OLLAMA
-    AI -->|JSON validado| API
-    API -->|JSON final confirmado| DB
-    API -->|Documento PDF| S3
+    Chat --> AI
+    Embed --> AI
 ```
 
-El frontend no llama directamente a AI-Service ni recibe su clave interna.
+### Responsabilidades
 
-## 1. Creación de materia
+| Componente | Responsabilidad |
+|---|---|
+| Frontend | Iniciar tareas, mostrar progreso y permitir revisión |
+| Minerva API | Autorización, almacenamiento, persistencia y tareas |
+| AI-Service | Extracción, chunking, llamadas IA y validación |
+| llama.cpp Chat | Generar jerarquía curricular JSON |
+| llama.cpp Embeddings | Vectorizar unidad, tema, concepto y consultas futuras |
+| PostgreSQL/pgvector | Conservar nodos y vectores `768` |
+| MinIO/S3 | Conservar documentos originales |
 
-### Flujo
+## Documentos soportados
+
+AI-Service acepta:
+
+- PDF
+- DOCX
+- PPTX
+- XLSX
+- TXT
+- MD
+- JSON
+- CSV
+- LOG
+
+La validación combina:
+
+- extension declarada;
+- MIME declarado;
+- firma real del archivo;
+- metadatos OOXML;
+- checksum SHA-256 en el backend.
+
+La extension no puede ocultar otro tipo de contenido: por ejemplo, un archivo
+renombrado a `.pdf` sin firma `%PDF-` sera rechazado.
+
+No hay OCR. Un PDF escaneado sin texto seleccionable se considera sin contenido
+extraible.
+
+## Flujo curricular de materia
 
 ```mermaid
 sequenceDiagram
-    actor Director
+    actor Usuario
     participant Frontend
     participant API as Minerva API
     participant AI as AI-Service
-    participant Storage as S3/MinIO
-    participant DB as PostgreSQL
+    participant Chat as llama.cpp Chat
+    participant Embed as llama.cpp Embeddings
+    participant DB as PostgreSQL pgvector
 
-    Director->>Frontend: Seleccionar PDF y crear materia
-    Frontend->>Frontend: Mantener PDF como archivo temporal
-    Frontend->>API: POST multipart PDF + metadatos
-    API->>API: Validar sesión, rol y contenido PDF
-    API->>AI: Enviar texto extraído
-    AI->>AI: Extraer unidades, temas y conceptos
-    AI-->>API: units/topics/concepts JSON
-    API-->>Frontend: Árbol extraído
-    Frontend->>Frontend: Editar, agregar o eliminar nodos
-    Director->>Frontend: Confirmar guardar
-    Frontend->>API: Árbol confirmado + PDF
-    API->>Storage: Guardar PDF
-    Storage-->>API: Referencia de objeto
-    API->>DB: Guardar materia, unidades, temas y conceptos
-    DB-->>API: Materia creada
-    API-->>Frontend: Materia persistida
+    Usuario->>Frontend: Seleccionar plan de estudio
+    Frontend->>API: POST multipart /materias/extract/tareas
+    API->>AI: Crear tarea documental
+    AI-->>API: tareaId
+    API-->>Frontend: tareaId
+    Frontend->>API: Polling GET /materias/extract/tareas/{tareaId}
+    API->>AI: Consultar progreso
+    AI->>AI: Extraer texto estructurado
+    AI->>AI: Dividir en chunks de 1500 caracteres
+    AI->>Chat: Analizar fragmentos uno por uno
+    Chat-->>AI: unidad/tema/concepto JSON
+    AI->>AI: Fusionar, deduplicar y validar
+    AI-->>API: resultado completo
+    API-->>Frontend: COMPLETADA + JSON
+    Usuario->>Frontend: Revisar y guardar materia
+    Frontend->>API: Guardar materia confirmada
+    API->>Embed: Generar embeddings de unidades, temas y conceptos
+    Embed-->>API: vectores de 768 dimensiones
+    API->>DB: Guardar curriculum y conocimiento_materia
 ```
 
-### Contrato del árbol inicial
+El usuario puede modificar el JSON temporal antes de persistir. AI-Service no
+puede convertir placeholders como `el primero` o `el segundo` en nodos
+académicos, y no genera unidades o conceptos fuera del documento recibido.
 
-```json
-{
-  "units": [
-    {
-      "name": "Unidad 1",
-      "topics": [
-        {
-          "name": "Tema 1",
-          "concepts": [
-            {
-              "name": "Concepto 1"
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}
-```
+### Chunking
 
-### Reglas
-
-1. El PDF permanece en memoria o estado temporal del navegador hasta guardar.
-2. La API debe:
-   - validar tamaño máximo;
-   - validar extensión `.pdf`;
-   - validar firma `%PDF-`;
-   - verificar autenticación y autoridad;
-   - impedir nombres o rutas no válidos;
-   - asociar el documento a la materia o fuente creada.
-3. AI-Service solo extrae unidad, tema y concepto.
-4. Unidad y tema deben considerarse inmutables después de una extracción
-   confirmada por el usuario.
-5. El frontend permite modificar el JSON sin persistirlo.
-6. Guardar debe ser una operación transaccional:
-   - si falla PostgreSQL, no debe quedar huérfana la referencia de S3;
-   - si falla S3, no debe confirmarse la materia.
-7. El árbol inicial puede usar IDs temporales hasta recibir IDs persistidos.
-
-## 2. Inicialización de un grupo
-
-Cuando se crea un grupo con una materia, el sistema debe realizar una copia
-académica aislada, no compartir nodos mutables con la materia original.
-
-```mermaid
-sequenceDiagram
-    actor Profesor
-    participant API
-    participant DB
-
-    Profesor->>API: Crear grupo con materia
-    API->>DB: Crear grupo
-    API->>DB: Copiar unidades de materia
-    API->>DB: Copiar temas de cada unidad
-    API->>DB: Copiar conceptos de cada tema
-    API-->>Profesor: Grupo con árbol editable independiente
-```
-
-El contenido de la materia base puede copiarse como contenido inicial del
-grupo, si existe, o quedar vacío.
-
-### Persistencia recomendada
+La configuración actual utiliza:
 
 ```text
-materia
-unidad
-tema
-concepto
-
-grupo
-unidad_grupo
-tema_grupo
-concepto_grupo
-contenido_grupo
-grupo_documento
+CHUNK_SIZE = 1500 caracteres
+CHUNK_OVERLAP = 150 caracteres
 ```
 
-`unidad_grupo` y `tema_grupo` mantienen el desglose editable del grupo.
-Aunque sean inmutables durante la creación inicial, pueden conservar `origen`.
+El solapamiento conserva contexto entre fragmentos consecutivos y evita que
+una unidad, tema o concepto quede cortado entre dos llamadas al modelo.
 
-## 3. Agregar una fuente a un grupo
+## Embeddings
 
-La fuente es otro PDF que enriquece el árbol del grupo.
+Se usa un modelo de embeddings independiente del chat.
 
-```mermaid
-sequenceDiagram
-    actor Profesor
-    participant Frontend
-    participant API
-    participant AI
-    participant Storage
-    participant DB
+La tabla `conocimiento_materia` conserva:
 
-    Profesor->>Frontend: Seleccionar PDF fuente
-    Frontend->>Frontend: Mantener fuente temporal
-    Frontend->>API: Enviar fuente y árbol actual del grupo
-    API->>API: Validar autorización sobre el grupo
-    API->>AI: Enviar fuente + unidad/tema/concepto actuales
-    AI->>AI: Agregar o asociar contenido
-    AI-->>API: Árbol enriquecido con referencias
-    API-->>Frontend: JSON editable
-    Frontend->>Frontend: Revisar conceptos y contenido
-    Profesor->>Frontend: Confirmar guardar
-    Frontend->>API: Árbol enriquecido + fuente
-    API->>Storage: Guardar fuente
-    API->>DB: Crear asociaciones fragmento-concepto
-    API->>DB: Actualizar conceptos y contenidos del grupo
+- materia;
+- documento asociado;
+- tipo de nodo;
+- ID del nodo;
+- ruta semántica;
+- texto representativo;
+- embedding `VECTOR(768)`;
+- modelo utilizado.
+
+Ejemplo de ruta:
+
+```text
+Unidad: Servicios de Red
+/ Tema: Servicios de Internet
+/ Concepto: DNS
 ```
 
-### Contrato recomendado
+Los embeddings se generan por lotes de hasta 32 nodos.
+
+Actualmente este embedding aplica al **arbol confirmado de materia**. La
+indexación RAG de fuentes dentro de grupos no se considera terminada en esta
+revisión.
+
+## Providers
+
+El provider se configura con `AI_PROVIDER`:
+
+```properties
+AI_PROVIDER=llama-cpp
+AI_PROVIDER=ollama
+AI_PROVIDER=claude
+```
+
+Llama.cpp es el modo recomendado para servidor local.
+
+### llama.cpp chat
+
+```text
+LLAMACPP_CHAT_BASE_URL=http://127.0.0.1:9931/v1
+LLAMACPP_CHAT_MODEL=gemma-chat
+```
+
+### llama.cpp embeddings
+
+```text
+LLAMACPP_EMBEDDINGS_BASE_URL=http://127.0.0.1:9932/v1
+LLAMACPP_EMBEDDINGS_MODEL=embeddinggemma
+```
+
+Ambos servidores deben estar activos al iniciar AI-Service.
+
+## GPU NVIDIA
+
+El script puede lanzar un build CUDA existente.
+
+Para Windows x64, obtén el paquete oficial:
+
+- llama.cpp Windows x64 CUDA
+- paquete de DLL CUDA correspondiente
+
+Los DLL deben permanecer junto a `llama-server.exe`.
+
+Ejemplo `.env`:
+
+```properties
+AI_PROVIDER=llama-cpp
+LLAMA_SERVER_BINARY=C:\Tools\llama-cpp-cuda\llama-server.exe
+LLAMA_CHAT_MODEL=C:\Ruta\models\gemma-chat.gguf
+LLAMA_EMBEDDINGS_MODEL=C:\Ruta\models\embeddinggemma.gguf
+
+LLAMA_DEVICE=CUDA0
+LLAMA_N_GPU_LAYERS=99
+LLAMA_EMBEDDINGS_N_GPU_LAYERS=99
+LLAMA_MAIN_GPU=0
+LLAMACPP_CHAT_BASE_URL=http://127.0.0.1:9931/v1
+LLAMACPP_EMBEDDINGS_BASE_URL=http://127.0.0.1:9932/v1
+LLAMACPP_CHAT_MODEL=gemma-chat
+LLAMACPP_EMBEDDINGS_MODEL=embeddinggemma
+LLAMACPP_TIMEOUT=900s
+AI_SERVICE_API_KEY=<clave-interna-de-al-menos-32-caracteres>
+AI_SERVICE_PORT=8000
+```
+
+Verifica dispositivos con:
+
+```powershell
+& "C:\Tools\llama-cpp-cuda\llama-server.exe" --list-devices
+```
+
+Debe aparecer NVIDIA, por ejemplo:
+
+```text
+CUDA0: NVIDIA GeForce RTX 2070
+```
+
+Sin CUDA visible, no se debe configurar `LLAMA_DEVICE=CUDA0`.
+
+## Scripts locales
+
+Inicio rápido en Windows:
+
+```cmd
+Copy-Item .env.example .env
+start-ai-service.cmd
+```
+
+Detención:
+
+```cmd
+stop-ai-service.cmd
+```
+
+### Inicio
+
+Desde Windows CMD:
+
+```cmd
+start-ai-service.cmd
+```
+
+Desde PowerShell:
+
+```powershell
+.\start-ai-service.ps1
+```
+
+El script:
+
+1. carga `.env`;
+2. valida rutas de llama.cpp y GGUF;
+3. inicia chat en `9931`;
+4. inicia embeddings en `9932`;
+5. espera a que ambos respondan;
+6. construye el JAR;
+7. inicia AI-Service en `8000`;
+8. verifica salud de chat, embeddings y AI-Service;
+9. guarda PID locales para detenerlos despues.
+
+Los procesos quedan ocultos y los registros se guardan en:
+
+```text
+llama-chat.out.log
+llama-chat.err.log
+llama-embeddings.out.log
+llama-embeddings.err.log
+ai-service.out.log
+ai-service.err.log
+```
+
+### Detener
+
+```cmd
+stop-ai-service.cmd
+```
+
+El script puede detener por PID registrado o por los puertos:
+
+- `9931`: chat
+- `9932`: embeddings
+- `8000`: AI-Service
+
+## Configuracion
+
+Variables principales:
+
+```properties
+AI_PROVIDER=llama-cpp
+AI_SERVICE_PORT=8000
+AI_SERVICE_API_KEY=clave-interna-larga
+LLAMACPP_CHAT_BASE_URL=http://127.0.0.1:9931/v1
+LLAMACPP_EMBEDDINGS_BASE_URL=http://127.0.0.1:9932/v1
+LLAMACPP_TIMEOUT=900s
+AI_SERVICE_MAX_PDF_BYTES=10485760
+AI_SERVICE_MAX_EXTRACTED_CHARS=1000000
+```
+
+No compartas `AI_SERVICE_API_KEY` ni `.env`.
+
+## API principal
+
+### Health
+
+```http
+GET /health
+```
+
+Devuelve:
 
 ```json
 {
-  "units": [
-    {
-      "id": "temp-unit-1",
-      "name": "Unidad 1",
-      "topics": [
-        {
-          "id": "temp-topic-1",
-          "name": "Tema 1",
-          "concepts": [
-            {
-              "id": "concept-uuid",
-              "name": "Herencia",
-              "contents": [
-                {
-                  "id": "temp-content-1",
-                  "text": "Permite reutilizar atributos y métodos.",
-                  "source": {
-                    "page": 42,
-                    "section": "Capítulo 4",
-                    "reference": "fragmento-uuid"
-                  }
-                }
-              ]
-            }
-          ]
-        }
-      ]
-    }
-  ]
+  "status": "UP",
+  "model": "gemma-chat"
 }
 ```
 
-### Reglas
+### Extraccion sincrona
 
-- AI-Service recibe el árbol actual, no la base de datos.
-- Unidad y tema se conservan como nombres y posiciones existentes.
-- AI puede editar conceptos y contenido.
-- AI puede agregar conceptos siempre que exista dentro de un tema recibido.
-- No se debe permitir que AI modifique IDs persistidos.
-- Cada fragmento debe conservar procedencia:
-  documento, página, sección y texto.
-- La revisión del usuario reemplaza el estado temporal completo.
-- No se agrega el árbol al grupo hasta confirmar guardar.
-- El documento se registra una sola vez por fuente.
-
-## 4. Generación de quiz
-
-```mermaid
-sequenceDiagram
-    actor Profesor
-    participant Frontend
-    participant API
-    participant AI
-    participant DB
-
-    Profesor->>Frontend: Elegir prompt y conceptos
-    Frontend->>API: Prompt + conceptos seleccionados
-    API->>DB: Cargar conceptos y contenido autorizado
-    DB-->>API: Árbol y contenido seleccionado
-    API->>AI: Prompt + conceptos + contenido prioritario
-    AI-->>API: Preguntas y opciones JSON
-    API->>API: Validar IDs y opción correcta única
-    API-->>Frontend: Preguntas propuestas
-    Profesor->>Frontend: Revisar y guardar
-    Frontend->>API: Preguntas confirmadas
-    API->>DB: Guardar quiz, preguntas y opciones
+```http
+POST /documents/extract
+X-AI-Service-Key: <clave>
+Content-Type: multipart/form-data
 ```
 
-### Prioridad de contexto
+Campo:
 
-1. Contenido asociado al concepto seleccionado.
-2. Definición y fragmentos del mismo concepto.
-3. Conceptos relacionados del tema o unidad.
-4. Si no existe contenido, el concepto puede pasar al modelo.
-
-En el último caso, el prompt debe indicar que la pregunta puede requerir
-revisión y el profesor debe decidir si se conserva.
-
-### Contrato actual compatible
-
-```json
-{
-  "prompt": "Instrucción de generación",
-  "concepts": [
-    {
-      "id": "concepto-uuid",
-      "name": "Herencia",
-      "contents": [
-        "Permite reutilizar atributos y métodos."
-      ]
-    }
-  ]
-}
+```text
+file
 ```
 
 Respuesta:
 
 ```json
 {
-  "questions": [
+  "units": [
     {
-      "conceptId": "concepto-uuid",
-      "question": "¿Qué permite la herencia?",
-      "options": [
+      "name": "Unidad",
+      "topics": [
         {
-          "text": "Reutilizar atributos y métodos.",
-          "isCorrect": true
-        },
-        {
-          "text": "Eliminar todos los objetos.",
-          "isCorrect": false
+          "name": "Tema",
+          "concepts": [
+            { "name": "Concepto" }
+          ]
         }
       ]
     }
@@ -479,269 +500,121 @@ Respuesta:
 }
 ```
 
-### Validaciones obligatorias
+Esta ruta es compatible con el flujo tradicional. El frontend actual prefiere
+la ruta asincrona para materias.
 
-- Cada pregunta debe pertenecer a un concepto seleccionado.
-- Cada pregunta debe tener exactamente una opción `isCorrect: true`.
-- Debe existir al menos una opción incorrecta.
-- Los IDs devueltos deben existir en el árbol cargado.
-- La API debe persistir solo después de la confirmación del profesor.
-- El rol debe tener acceso al grupo.
-- La configuración de cantidad, dificultad y idioma debe validarse.
+### Extraccion asincrona de materia
 
-La implementación actual ya valida la opción correcta única y el concepto
-seleccionado en `QuizGenerationService`.
-
-## 5. Material estadístico
-
-El backend calcula las métricas y prepara un contexto seguro.
-
-```mermaid
-sequenceDiagram
-    actor Usuario
-    participant Frontend
-    participant API
-    participant AI
-    participant DB
-
-    Usuario->>Frontend: Consulta sobre datos visibles
-    Frontend->>API: Prompt + tipo de pantalla + filtros
-    API->>API: Resolver rol y permisos
-    API->>DB: Consultar solo ámbito autorizado
-    DB-->>API: Métricas agregadas
-    API->>AI: Prompt + screenContext calculado
-    AI-->>API: Respuesta interpretada
-    API-->>Frontend: answer + insufficientData
+```http
+POST /v1/tareas/document-extract
+X-AI-Service-Key: <clave>
+Content-Type: multipart/form-data
 ```
 
-El backend no debe entregar al modelo:
+Campo:
 
-- datos personales innecesarios;
-- contraseñas o tokens;
-- datos de planteles fuera del ámbito;
-- resultados de usuarios no visibles;
-- métricas de institución si el usuario no tiene permiso.
-
-### Matriz de permisos
-
-| Rol | Grupo propio | Quiz | Plantel | Institución |
-|---|---:|---:|---:|---:|
-| Alumno | Solo grupos asignados | Solo sus intentos | No | No |
-| Docente | Solo grupos asignados | Solo sus quizzes | No | No |
-| Coordinador | Grupos de su plantel | Grupos de su plantel | Solo su plantel | No |
-| Director de plantel | Todos los grupos de sede | Todos los quizzes de sede | Solo su plantel | No |
-| Director general | Todos | Todos | Todos | Todos |
-| DEV | Definido por ambiente y auditoría | Según autorización | Según autorización | Según autorización |
-
-Si el usuario solicita otra sección, la respuesta debe indicar que no tiene
-alcance y sugerir navegar a una pantalla autorizada.
-
-La implementación actual permite enviar `prompt` y `screenContext`.
-La autorización real debe resolverse antes de construir `screenContext`.
-
-## Modelo UML de persistencia
-
-```mermaid
-classDiagram
-    class Institucion {
-      id : UUID
-      nombre : varchar
-    }
-
-    class Plantel {
-      id : UUID
-      nombre : varchar
-      id_institucion : UUID
-    }
-
-    class Persona {
-      id : UUID
-      nombre : varchar
-      rol : enum
-      id_plantel : UUID
-      activo : boolean
-    }
-
-    class Materia {
-      id : UUID
-      nombre : varchar
-      prefijo : varchar
-      id_plantel : UUID
-      id_materia_base : UUID
-      activo : boolean
-    }
-
-    class Unidad {
-      id : UUID
-      nombre : varchar
-      id_materia : UUID
-      activo : boolean
-    }
-
-    class Tema {
-      id : UUID
-      nombre : varchar
-      clave : varchar
-      id_unidad : UUID
-    }
-
-    class Concepto {
-      id : UUID
-      nombre : varchar
-      id_tema : UUID
-      activo : boolean
-    }
-
-    class Contenido {
-      id : UUID
-      descripcion : text
-      id_concepto : UUID
-    }
-
-    class Grupo {
-      id : UUID
-      clave_grupo : varchar
-      nombre : varchar
-      id_materia : UUID
-      id_plantel : UUID
-      id_docente : UUID
-      activo : boolean
-    }
-
-    class UnidadGrupo {
-      id : UUID
-      nombre : varchar
-      id_materia : UUID
-      id_grupo : UUID
-    }
-
-    class TemaGrupo {
-      id : UUID
-      clave : varchar
-      nombre : varchar
-      id_unidad_grupo : UUID
-    }
-
-    class ConceptoGrupo {
-      id : UUID
-      nombre : varchar
-      id_tema_grupo : UUID
-      id_concepto_origen : UUID
-    }
-
-    class ContenidoGrupo {
-      id : UUID
-      descripcion : text
-      id_concepto_grupo : UUID
-      id_documento : UUID
-      pagina : integer
-      seccion : varchar
-    }
-
-    class Documento {
-      id : UUID
-      object_key : varchar
-      nombre_original : varchar
-      tipo : varchar
-      tamano : bigint
-      checksum : char
-      creado_por : UUID
-    }
-
-    class Quiz {
-      id : UUID
-      nombre : varchar
-      id_grupo : UUID
-      activo : boolean
-    }
-
-    class Pregunta {
-      id : UUID
-      descripcion : text
-      id_concepto_grupo : UUID
-    }
-
-    class Opcion {
-      id : UUID
-      descripcion : text
-      es_correcta : boolean
-      id_pregunta : UUID
-    }
-
-    Institucion "1" --> "*" Plantel
-    Plantel "1" --> "*" Persona
-    Plantel "1" --> "*" Materia
-    Materia "1" --> "*" Unidad
-    Unidad "1" --> "*" Tema
-    Tema "1" --> "*" Concepto
-    Concepto "1" --> "*" Contenido
-
-    Materia "1" --> "*" Grupo
-    Plantel "1" --> "*" Grupo
-    Grupo "1" --> "*" UnidadGrupo
-    UnidadGrupo "1" --> "*" TemaGrupo
-    TemaGrupo "1" --> "*" ConceptoGrupo
-    ConceptoGrupo "1" --> "*" ContenidoGrupo
-    Documento "1" --> "*" ContenidoGrupo
-    Grupo "1" --> "*" Quiz
-    Quiz "1" --> "*" Pregunta
-    Pregunta "1" --> "*" Opcion
+```text
+file
 ```
 
-## Estados temporales y persistidos
+Respuesta inicial:
 
-Los resultados intermedios de IA no se deben representar como entidades
-persistidas hasta guardar:
-
-```mermaid
-stateDiagram-v2
-    [*] --> ArchivoTemporal: Usuario selecciona PDF
-    ArchivoTemporal --> Validado: Backend valida PDF
-    Validado --> RevisionIA: AI devuelve JSON
-    RevisionIA --> Modificado: Usuario edita
-    Modificado --> RevisionIA: Usuario solicita nuevo análisis
-    Modificado --> Persistido: Usuario confirma guardar
-    Persistido --> [*]
-
-    RevisionIA --> Descartado: Usuario cancela
-    Modificado --> Descartado: Usuario cancela
-    Descartado --> [*]
+```json
+{
+  "tareaId": "uuid"
+}
 ```
 
-## Endpoints existentes
+Consultar:
 
-| Operación | Endpoint | Estado actual |
-|---|---|---|
-| Extracción laboratorio | `POST /api/ai/laboratory/documents/extract` | Implementado |
-| Prompts extracción | `GET /api/ai/laboratory/documents/prompts` | Implementado |
-| Health AI | `GET /api/ai/health` | Implementado |
-| Generación quiz | `POST /quizzes/generate` en AI-Service | Implementado en AI |
-| Interpretación estadísticas | `POST /statistics/interpret` en AI-Service | Implementado en AI |
-| Guardar PDF | API de almacenamiento | Implementado |
+```http
+GET /v1/tareas/{tareaId}
+X-AI-Service-Key: <clave>
+```
 
-## Brechas pendientes
+Estados:
 
-1. Crear endpoints backend públicos para flujos normales de:
-   - materia;
-   - enriquecimiento de fuente;
-   - generación de quiz;
-   - interpretación estadística.
-2. Guardar unidades, temas, conceptos y contenidos de grupo.
-3. Crear copia independiente de materia al crear grupo.
-4. Asociar documentos con materia, grupo y fragmentos.
-5. Añadir DTO de `contenido` al contrato de quiz.
-6. Calcular `screenContext` en el backend según rol y filtros.
-7. Validar autorización por materia, grupo, plantel e institución.
-8. Crear migraciones para las entidades `unidad_grupo`,
-   `tema_grupo`, `concepto_grupo`, `contenido_grupo` y
-   `grupo_documento`.
-9. Persistir fuente solo después de confirmar el árbol enriquecido.
-10. Añadir auditoría de extracción, modificación y confirmación.
+```text
+EN_COLA
+PROCESANDO
+COMPLETADA
+ERROR
+```
 
-## Validación final
+El campo `progreso` informa:
 
-Los cuatro flujos son compatibles con la arquitectura actual si se cumplen
-las reglas anteriores. El principal ajuste es convertir el enriquecimiento de
-fuentes en una copia persistible por grupo y evitar que el agente consulte
-directamente PostgreSQL o almacenamiento.
+- documento validado;
+- cantidad de fragmentos;
+- fragmento actual;
+- fusion y validacion.
 
+Cancelar:
+
+```http
+DELETE /v1/tareas/{tareaId}
+X-AI-Service-Key: <clave>
+```
+
+### Embeddings
+
+```http
+POST /v1/rag/embeddings
+X-AI-Service-Key: <clave>
+Content-Type: application/json
+```
+
+```json
+{
+  "texts": [
+    "Unidad: Redes",
+    "Tema: DNS"
+  ]
+}
+```
+
+Devuelve vectores de 768 dimensiones.
+
+### Ingesta RAG
+
+```http
+POST /v1/rag/documents/ingest
+X-AI-Service-Key: <clave>
+Content-Type: multipart/form-data
+```
+
+Actualmente el backend persiste el resultado para grupos solo en codigo
+preparatorio. El flujo de materia es el integrado y validado en esta revision.
+
+## Levantar
+
+Desde Windows:
+
+```cmd
+cd C:\Tec\Combo\Proyecto\ai-service-repo
+start-ai-service.cmd
+```
+
+O directamente:
+
+```powershell
+cd C:\Tec\Combo\Proyecto\ai-service-repo
+mvn spring-boot:run
+```
+
+La segunda forma requiere que los servidores llama.cpp ya estén activos.
+
+Verificar:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
+Invoke-RestMethod http://127.0.0.1:9931/health
+Invoke-RestMethod http://127.0.0.1:9932/health
+```
+
+Seguir logs:
+
+```powershell
+Get-Content ai-service.out.log -Tail 100 -Wait
+Get-Content llama-chat.err.log -Tail 100 -Wait
+Get-Content llama-embeddings.err.log -Tail 100 -Wait
+```

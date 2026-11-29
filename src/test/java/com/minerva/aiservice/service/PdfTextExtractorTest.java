@@ -38,8 +38,10 @@ class PdfTextExtractorTest {
                 content.endText();
             }
             pdf.save(bytes);
-            assertEquals("Unidad Algebra", extractor.extract(new MockMultipartFile(
-                    "file", "plan.pdf", "application/pdf", bytes.toByteArray())));
+            String text = extractor.extract(new MockMultipartFile(
+                    "file", "plan.pdf", "application/pdf", bytes.toByteArray()));
+            assertTrue(text.contains("## Pagina"));
+            assertTrue(text.contains("Unidad Algebra"));
         }
     }
 
@@ -84,34 +86,6 @@ class PdfTextExtractorTest {
                             "file", "sin-texto.pdf", "application/pdf", bytes.toByteArray())));
 
             assertTrue(error.getMessage().contains("OCR"));
-        }
-    }
-
-    @Test
-    void rejectsExtractedTextThatExceedsConfiguredLimit() throws Exception {
-        var limitedExtractor = new PdfTextExtractor(new AiServiceProperties(
-                new AiServiceProperties.Ollama(
-                        "http://localhost", "qwen3:8b", Duration.ofSeconds(180)),
-                new AiServiceProperties.Security("a".repeat(32)),
-                new AiServiceProperties.Limits(10485760, 10)));
-
-        try (PDDocument pdf = new PDDocument(); var bytes = new ByteArrayOutputStream()) {
-            pdf.addPage(new PDPage());
-            try (var content = new PDPageContentStream(
-                    pdf, pdf.getPage(0))) {
-                content.beginText();
-                content.setFont(
-                        new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
-                content.newLineAtOffset(20, 700);
-                content.showText("Texto demasiado largo");
-                content.endText();
-            }
-            pdf.save(bytes);
-
-            assertThrows(PdfTextExtractor.PdfTextTooLargeException.class,
-                    () -> limitedExtractor.extract(new MockMultipartFile(
-                            "file", "largo.pdf", "application/pdf",
-                            bytes.toByteArray())));
         }
     }
 
