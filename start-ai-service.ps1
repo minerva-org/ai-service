@@ -134,13 +134,9 @@ function Wait-Endpoint {
     )
     for ($attempt = 0; $attempt -lt $Attempts; $attempt++) {
         try {
-            $response = Invoke-WebRequest `
-                -Uri $Url `
-                -TimeoutSec 5 `
-                -UseBasicParsing
-            if ($response.StatusCode -ge 200
-                    -and $response.StatusCode -lt 500) {
-                Write-Host "[OK] $Name: $Url"
+            $response = Invoke-WebRequest -Uri $Url -TimeoutSec 5 -UseBasicParsing
+            if (($response.StatusCode -ge 200) -and ($response.StatusCode -lt 500)) {
+                Write-Host "[OK] ${Name}: $Url"
                 return
             }
         } catch {

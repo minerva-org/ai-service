@@ -28,14 +28,21 @@ public class LlamaCppChatClient implements AiModelClient {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final String model;
+    private final int maxOutputTokens;
 
     public LlamaCppChatClient(
             ObjectMapper objectMapper,
             @Value("${ai.llamacpp.chat-base-url}") String baseUrl,
             @Value("${ai.llamacpp.chat-model:gemma-chat}") String model,
-            @Value("${ai.llamacpp.timeout:180s}") Duration timeout) {
+            @Value("${ai.llamacpp.timeout:180s}") Duration timeout,
+            @Value("${ai.llamacpp.max-output-tokens:8192}") int maxOutputTokens) {
         this.objectMapper = objectMapper;
         this.model = model;
+        if (maxOutputTokens <= 0) {
+            throw new IllegalArgumentException(
+                    "ai.llamacpp.max-output-tokens debe ser positivo.");
+        }
+        this.maxOutputTokens = maxOutputTokens;
         JdkClientHttpRequestFactory requestFactory =
                 new JdkClientHttpRequestFactory(
                         HttpClient.newBuilder()
@@ -114,7 +121,7 @@ public class LlamaCppChatClient implements AiModelClient {
                 Map.of("role", "user", "content", userPrompt)));
         body.put("stream", false);
         body.put("temperature", 0.1);
-        body.put("max_tokens", 2048);
+        body.put("max_tokens", maxOutputTokens);
         if (responseFormat != null) {
             body.put("response_format", responseFormat);
         }
@@ -132,6 +139,16 @@ public class LlamaCppChatClient implements AiModelClient {
             JsonNode content = response == null
                     ? null
                     : response.path("choices").path(0).path("message").path("content");
+            JsonNode firstChoice = response == null
+                    ? null
+                    : response.path("choices").path(0);
+            if (firstChoice != null
+                    && "length".equalsIgnoreCase(
+                            firstChoice.path("finish_reason").asText())) {
+                throw new AiModelClient.ModelOutputTruncatedException(
+                        "LlamaCppChat alcanzó el límite de tokens de salida.",
+                        content == null ? "" : content.asText());
+            }
             if (content == null || content.isNull() || content.asText().isBlank()) {
                 throw new InvalidModelResponseException(
                         "LlamaCppChat devolvió una respuesta vacía.");
