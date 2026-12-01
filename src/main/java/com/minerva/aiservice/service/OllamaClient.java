@@ -17,8 +17,11 @@ import com.minerva.aiservice.config.AiServiceProperties;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
+import org.springframework.context.annotation.Primary;
+
 @Service
-@ConditionalOnProperty(name = "ai.provider", havingValue = "ollama")
+@ConditionalOnProperty(name = "ai.chat-provider", havingValue = "ollama")
+@Primary
 public class OllamaClient implements AiModelClient {
 
     private static final Logger LOGGER =

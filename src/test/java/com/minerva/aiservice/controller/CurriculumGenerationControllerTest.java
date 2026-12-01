@@ -76,7 +76,7 @@ class CurriculumGenerationControllerTest {
                         List.of(),
                         List.of());
 
-        when(service.generate(any(), any()))
+        when(service.generate(any()))
                 .thenReturn(response);
 
         String requestJson = """
@@ -105,11 +105,6 @@ class CurriculumGenerationControllerTest {
                                 "request.json",
                                 "application/json",
                                 requestJson.getBytes()))
-                        .file(new MockMultipartFile(
-                                "files",
-                                "fuente.pdf",
-                                "application/pdf",
-                                new byte[]{1}))
                         .header("X-AI-Service-Key", key))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.grupoId").value("GRP-1"))

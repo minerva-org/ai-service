@@ -10,7 +10,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -22,11 +22,11 @@ import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import org.springframework.context.annotation.Primary;
 
 @Service
-@ConditionalOnProperty(name = "ai.provider", havingValue = "claude")
-@Primary
+@ConditionalOnExpression(
+        "'${ai.chat-provider:llama-cpp}'.equals('claude') "
+        + "or '${ai.judge-provider:llama-cpp}'.equals('claude')")
 public class ClaudeClient implements AiModelClient {
     private static final Logger LOGGER =
             Logger.getLogger(ClaudeClient.class.getName());

@@ -186,26 +186,23 @@ public class TaskStoreService {
             update(record.tareaId, "COMPLETADA",
                     "Preguntas generadas", null, response);
         } catch (RuntimeException exception) {
-            LOGGER.log(Level.WARNING,
-                    "TAREA_ERROR: tareaId={0}, tipoError={1}, mensaje={2}",
-                    new Object[]{record.tareaId,
-                            exception.getClass().getSimpleName(),
-                            exception.getMessage()});
-            update(record.tareaId, "ERROR",
-                    "La generacion termino con un error", exception.getMessage(), null);
+            failTask(record, exception, "La generacion termino con un error");
         }
     }
 
     private void runCurriculumTask(TaskRecord record, JsonNode datos) {
         update(record.tareaId, "PROCESANDO",
-                "Extrayendo texto y reconociendo secciones", null, null);
+                "Preparando la revision de conceptos", null, null);
         try {
             CurriculumGenerationRequest request =
                     curriculumRequest(datos);
+            LOGGER.log(Level.INFO,
+                    "TAREA_CURRICULO_INICIO: tareaId={0}, grupoId={1}, candidatos={2}",
+                    new Object[]{record.tareaId, request.grupoId(),
+                            request.correlacionesRag().size()});
             var response =
                     curriculumGenerationService.generate(
                             request,
-                            new MultipartFile[0],
                             progress -> update(
                                     record.tareaId,
                                     "PROCESANDO",
@@ -226,15 +223,23 @@ public class TaskStoreService {
             update(record.tareaId, "COMPLETADA",
                     "Generacion terminada", null, response);
         } catch (RuntimeException exception) {
-            LOGGER.log(Level.WARNING,
-                    "TAREA_ERROR: tareaId={0}, tipoError={1}, mensaje={2}",
-                    new Object[]{record.tareaId,
-                            exception.getClass().getSimpleName(),
-                            exception.getMessage()});
-            String errorMessage = exception.getMessage();
-            update(record.tareaId, "ERROR",
-                    null, errorMessage, null);
+            failTask(record, exception, null);
         }
+    }
+
+    /** Detalle técnico al log; al usuario, solo un mensaje comprensible. */
+    private void failTask(
+            TaskRecord record,
+            RuntimeException exception,
+            String progress) {
+        LOGGER.log(Level.WARNING,
+                "TAREA_ERROR: tareaId=" + record.tareaId
+                        + ", tipo=" + record.tipo
+                        + ", tipoError=" + exception.getClass().getSimpleName()
+                        + ", detalle=" + exception.getMessage(),
+                exception);
+        update(record.tareaId, "ERROR", progress,
+                UserFacingErrors.message(exception), null);
     }
 
     private QuizGenerationRequest quizRequest(JsonNode datos) {
@@ -376,14 +381,15 @@ public class TaskStoreService {
             for (JsonNode correlation : correlationsNode) {
                 correlations.add(
                         new CurriculumGenerationRequest.CorrelacionRag(
-                                text(correlation, "tipoNodo"),
                                 text(correlation, "nodoId"),
-                                text(correlation, "ruta"),
                                 text(correlation, "documentoId"),
                                 text(correlation, "documentoNombre"),
                                 correlation.path("indiceFragmento").asInt(-1),
                                 text(correlation, "texto"),
-                                correlation.path("distancia").asDouble()));
+                                text(correlation, "textoAnterior"),
+                                text(correlation, "textoPosterior"),
+                                correlation.path("distancia").asDouble(),
+                                text(correlation, "origen")));
             }
         }
 

@@ -3,7 +3,6 @@ package com.minerva.aiservice.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import tools.jackson.databind.JsonNode;
 
@@ -12,20 +11,19 @@ final class CurriculumGenerationSchema {
     private CurriculumGenerationSchema() {
     }
 
-    static Map<String, Object> schema() {
-        Map<String, Object> contentItem = Map.of(
-                "type", "string",
-                "minLength", 1);
+    static final List<String> JUDGMENT_TYPES =
+            List.of("definicion", "informacion_relevante", "ninguna");
 
+    static Map<String, Object> schema() {
         return Map.of(
                 "type", "object",
                 "properties", Map.of(
-                        "relevante", Map.of("type", "boolean"),
-                        "contenido", Map.of(
-                                "type", "array",
-                                "items", contentItem,
-                                "maxItems", 1)),
-                "required", List.of("relevante", "contenido"),
+                        "tipo", Map.of(
+                                "type", "string",
+                                "enum", JUDGMENT_TYPES),
+                        "candidato", Map.of("type", "integer"),
+                        "texto", Map.of("type", "string")),
+                "required", List.of("tipo", "candidato", "texto"),
                 "additionalProperties", false);
     }
 
@@ -63,42 +61,26 @@ final class CurriculumGenerationSchema {
         }
     }
 
-    static List<String> validate(JsonNode operations) {
+    static List<String> validate(JsonNode judgment) {
         List<String> errors = new ArrayList<>();
-        if (operations == null || !operations.isObject()) {
+        if (judgment == null || !judgment.isObject()) {
             errors.add("$.juicio: se esperaba un objeto.");
             return errors;
         }
-        JsonNode relevante = operations.get("relevante");
-        if (relevante == null || !relevante.isBoolean()) {
-            errors.add("$.juicio.relevante: se esperaba un booleano.");
+        JsonNode tipo = judgment.get("tipo");
+        if (tipo == null || !tipo.isString()
+                || !JUDGMENT_TYPES.contains(tipo.asString())) {
+            errors.add("$.juicio.tipo: debe ser definicion, informacion_relevante o ninguna.");
         }
-        JsonNode contenido = operations.get("contenido");
-        if (contenido == null || !contenido.isArray()) {
-            errors.add("$.juicio.contenido: se esperaba una lista.");
-        } else if (contenido.size() > 1) {
-            errors.add("$.juicio.contenido: máximo 1 descripcion.");
-        } else {
-            for (int i = 0; i < contenido.size(); i++) {
-                JsonNode description = contenido.get(i);
-                if (description == null || !description.isTextual()
-                        || description.asText().isBlank()) {
-                    errors.add("$.juicio.contenido[" + i
-                            + "]: se esperaba texto no vacio.");
-                }
-            }
+        JsonNode candidato = judgment.get("candidato");
+        if (candidato == null || !candidato.isIntegralNumber()
+                || candidato.asInt() < 0) {
+            errors.add("$.juicio.candidato: se esperaba un entero no negativo.");
+        }
+        JsonNode texto = judgment.get("texto");
+        if (texto == null || !texto.isString()) {
+            errors.add("$.juicio.texto: se esperaba texto.");
         }
         return List.copyOf(errors);
-    }
-
-    private static void requireText(
-            JsonNode object,
-            String field,
-            String path,
-            List<String> errors) {
-        JsonNode value = object.get(field);
-        if (value == null || !value.isString() || value.asString().isBlank()) {
-            errors.add(path + "." + field + ": se requiere texto no vacio.");
-        }
     }
 }

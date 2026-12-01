@@ -10,33 +10,61 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 
 import com.minerva.aiservice.dto.CurriculumGenerationRequest;
 import com.minerva.aiservice.dto.CurriculumGenerationResponse;
 
-import lombok.RequiredArgsConstructor;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
-@RequiredArgsConstructor
 public class CurriculumGenerationService {
     private static final Logger LOGGER =
             Logger.getLogger(CurriculumGenerationService.class.getName());
 
-    private final AiModelClient aiModelClient;
+    private final AiModelClient judgeModelClient;
     private final ObjectMapper objectMapper;
+    private final ModelCallRetry retry;
+    private final int judgeConcurrency;
+
+    /** Constructor sin reintentos ni espera, para pruebas. */
+    public CurriculumGenerationService(
+            AiModelClient judgeModelClient,
+            ObjectMapper objectMapper) {
+        this(judgeModelClient, objectMapper, ModelCallRetry.none(), 4);
+    }
+
+    @Autowired
+    public CurriculumGenerationService(
+            JudgeModelClientProvider judgeModelClientProvider,
+            ObjectMapper objectMapper,
+            @Value("${ai.curriculum.judge-concurrency:4}")
+            int judgeConcurrency) {
+        this(judgeModelClientProvider.get(),
+                objectMapper,
+                ModelCallRetry.standard(),
+                judgeConcurrency);
+    }
+
+    private CurriculumGenerationService(
+            AiModelClient judgeModelClient,
+            ObjectMapper objectMapper,
+            ModelCallRetry retry,
+            int judgeConcurrency) {
+        this.judgeModelClient = judgeModelClient;
+        this.objectMapper = objectMapper;
+        this.retry = retry;
+        this.judgeConcurrency = judgeConcurrency;
+    }
 
     public CurriculumGenerationResponse generate(
-            CurriculumGenerationRequest request,
-            MultipartFile[] files) {
-        return generate(request, files, progress -> {});
+            CurriculumGenerationRequest request) {
+        return generate(request, progress -> {});
     }
 
     public CurriculumGenerationResponse generate(
             CurriculumGenerationRequest request,
-            MultipartFile[] files,
             Consumer<String> progress) {
         if (request == null
                 || request.arbol() == null
@@ -53,7 +81,7 @@ public class CurriculumGenerationService {
         }
 
         CurriculumConceptJudge judge =
-                new CurriculumConceptJudge(aiModelClient, objectMapper);
+                new CurriculumConceptJudge(judgeModelClient, objectMapper, retry);
         CurriculumContentMerger merger =
                 new CurriculumContentMerger(objectMapper);
         Map<String, List<CurriculumGenerationRequest.CorrelacionRag>>
@@ -62,52 +90,48 @@ public class CurriculumGenerationService {
                                 request.correlacionesRag());
         List<CurriculumConcept> concepts =
                 CurriculumConceptTraversal.collect(request.arbol());
+
+        LOGGER.log(Level.INFO,
+                "CORRELACIONES_ENTRANTES: grupoId={0}, conceptos={1}, candidatos={2}, conceptosConCandidatos={3}, concurrencia={4}",
+                new Object[]{request.grupoId(), concepts.size(),
+                        request.correlacionesRag().size(),
+                        matchesByConcept.size(), judgeConcurrency});
+
+        List<ConceptReviewRunner.Outcome> outcomes =
+                new ConceptReviewRunner(judge, judgeConcurrency)
+                        .run(concepts, matchesByConcept, progress);
+
         List<CurriculumContentMerger.CurriculumConceptUpdate> updates =
                 new ArrayList<>();
         Set<String> acceptedDocumentIds = new LinkedHashSet<>();
-
-        LOGGER.log(Level.INFO,
-                "CORRELACIONES_ENTRANTES: total={0}, conceptosConCorrelacion={1}",
-                new Object[]{request.correlacionesRag().size(),
-                        matchesByConcept.size()});
-
         int reviewed = 0;
         int relevant = 0;
-        int position = 0;
-        for (CurriculumConcept concept : concepts) {
-            position++;
-            List<CurriculumGenerationRequest.CorrelacionRag> matches =
-                    CurriculumCorrelationResolver.matchesForConcept(
-                            concept,
-                            matchesByConcept);
-            if (matches.isEmpty()) {
-                progress.accept(
-                        "Verificando [" + concept.name() + "] "
-                                + position + "/" + concepts.size()
-                                + " — sin fuente cercana");
-                continue;
+        int failed = 0;
+        RuntimeException firstFailure = null;
+        for (ConceptReviewRunner.Outcome outcome : outcomes) {
+            if (outcome.status() == ConceptReviewRunner.Status.FALLIDO) {
+                failed++;
+                if (firstFailure == null) {
+                    firstFailure = outcome.failure();
+                }
+            } else if (outcome.status() == ConceptReviewRunner.Status.JUZGADO) {
+                reviewed++;
+                CurriculumConceptJudge.ConceptJudgment judgment = outcome.judgment();
+                if (judgment.relevante()) {
+                    relevant++;
+                    updates.add(
+                            new CurriculumContentMerger.CurriculumConceptUpdate(
+                                    outcome.concept().id(),
+                                    judgment.contenido()));
+                    acceptedDocumentIds.add(judgment.fuente().documentoId());
+                }
             }
-            reviewed++;
-            progress.accept(
-                    "Verificando [" + concept.name() + "] "
-                            + position + "/" + concepts.size()
-                            + " con su fuente mas cercana");
-            CurriculumConceptJudge.ConceptJudgment judgment =
-                    judge.judge(concept, matches);
-            if (!judgment.relevante()) {
-                continue;
-            }
-            relevant++;
-            updates.add(
-                    new CurriculumContentMerger.CurriculumConceptUpdate(
-                            concept.id(),
-                            judgment.contenido()));
-            for (CurriculumGenerationRequest.CorrelacionRag match : matches) {
-                acceptedDocumentIds.add(match.documentoId());
-            }
-            LOGGER.log(Level.INFO,
-                    "JUICIO_CONCEPTO: conceptoId={0}, relevante=true, contenidos={1}",
-                    new Object[]{concept.id(), judgment.contenido().size()});
+        }
+        if (reviewed == 0 && failed > 0) {
+            LOGGER.log(Level.SEVERE,
+                    "ALIMENTACION_ABORTADA: grupoId={0}, conceptosFallidos={1}",
+                    new Object[]{request.grupoId(), failed});
+            throw firstFailure;
         }
 
         CurriculumContentMerger.MergeResult mergeResult =
@@ -121,21 +145,24 @@ public class CurriculumGenerationService {
                         request);
 
         LOGGER.log(Level.INFO,
-                "ALIMENTACION_CONCEPTOS: conceptosTotales={0}, conceptosRevisados={1}, conceptosRelevantes={2}, contenidos={3}",
-                new Object[]{concepts.size(), reviewed, relevant,
-                        mergeResult.contenidosAgregados()});
+                "ALIMENTACION_CONCEPTOS: grupoId={0}, conceptosTotales={1}, conceptosRevisados={2}, conceptosRelevantes={3}, conceptosFallidos={4}, contenidos={5}",
+                new Object[]{request.grupoId(), concepts.size(), reviewed,
+                        relevant, failed, mergeResult.contenidosAgregados()});
+
+        List<CurriculumGenerationResponse.ErrorDetalle> errors = new ArrayList<>();
         if (mergeResult.contenidosAgregados() == 0) {
-            return new CurriculumGenerationResponse(
-                    request.grupoId(),
-                    false,
-                    mergeResult.arbol(),
-                    sourceResults,
-                    processedSources,
-                    List.of(),
-                    List.of(new CurriculumGenerationResponse.ErrorDetalle(
-                            "SIN_INFORMACION_RELEVANTE",
-                            "El fragmento mas cercano no fue relevante para los conceptos.",
-                            true)));
+            errors.add(new CurriculumGenerationResponse.ErrorDetalle(
+                    "SIN_INFORMACION_RELEVANTE",
+                    "No encontramos en las fuentes información útil para los conceptos del currículo.",
+                    true));
+        }
+        if (failed > 0) {
+            errors.add(new CurriculumGenerationResponse.ErrorDetalle(
+                    "CONCEPTOS_NO_REVISADOS",
+                    "No pudimos revisar " + failed
+                            + (failed == 1 ? " concepto" : " conceptos")
+                            + " por un problema temporal. Puedes intentar generar de nuevo.",
+                    true));
         }
         return new CurriculumGenerationResponse(
                 request.grupoId(),
@@ -144,7 +171,7 @@ public class CurriculumGenerationService {
                 sourceResults,
                 processedSources,
                 List.of(),
-                List.of());
+                List.copyOf(errors));
     }
 
     private List<CurriculumGenerationResponse.FuenteResultado>

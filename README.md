@@ -3,11 +3,18 @@
 Servicio privado de IA construido con Spring Boot. Atiende operaciones de
 Minerva API sin exponer PostgreSQL, MinIO ni credenciales internas.
 
-La integración actual combina dos proveedores locales separados:
+La integración actual combina proveedores locales y, opcionalmente, Claude:
 
-- `llama.cpp Chat`: genera y transforma JSON curricular.
+- `llama.cpp Chat`: extracción de la jerarquía curricular y, por defecto, juez de los conceptos.
 - `llama.cpp Embeddings`: convierte fragmentos y nombres curriculares en vectores.
-- Ollama y Claude: proveedores alternativos conservados en el código.
+- `Claude`: puede actuar como juez de conceptos (`AI_JUDGE_PROVIDER=claude`).
+- `Ollama`: proveedor alternativo conservado en el código.
+
+Dos flujos están integrados:
+
+1. **Materia:** extrae la jerarquía unidad-tema-concepto desde un plan de estudios.
+2. **Grupo:** alimenta los conceptos del currículo de un grupo con definiciones
+   (o información relevante) tomadas únicamente de las fuentes del grupo.
 
 ## Instalación completa en Windows
 
@@ -232,7 +239,7 @@ Invoke-RestMethod http://127.0.0.1:9932/v1/models
 
 ## Estado actual
 
-Esta entrega integra completamente el primer flujo:
+### Flujo de materia
 
 ```text
 Documento de plan de estudio
@@ -249,8 +256,20 @@ Documento de plan de estudio
 El resultado se muestra al usuario como propuesta editable antes de persistirlo.
 La persistencia de embeddings se realiza para el plan curricular de la materia.
 
-La integración RAG de fuentes dentro de grupos está preparada en el backend,
-pero no forma parte del flujo terminado de esta revisión.
+### Flujo de grupo (alimentación de conceptos)
+
+```text
+Fuentes del grupo (PDF)
+  -> chunks de 1000 caracteres con 100 de solapamiento + embeddings
+  -> embeddings de los conceptos del grupo
+  -> por concepto: búsqueda léxica exacta y, si no hay definición, vecinos vectoriales
+  -> hasta 5 candidatos con el fragmento anterior y el posterior
+  -> juez (Claude o llama.cpp) elige la definición y cita el texto literal
+  -> la cita se verifica contra la fuente antes de agregarse al concepto
+```
+
+Cada concepto recibe como máximo una descripción, siempre extraída de las
+fuentes. El resultado se muestra como propuesta que el usuario revisa y guarda.
 
 ## Arquitectura
 
@@ -260,6 +279,7 @@ flowchart LR
     API -->|X-AI-Service-Key| AI[Minerva AI-Service]
     AI --> Chat[llama.cpp Chat :9931]
     AI --> Embed[llama.cpp Embeddings :9932]
+    AI -.->|juez opcional| Claude[Claude API]
     API --> DB[(PostgreSQL + pgvector)]
     API --> S3[(MinIO/S3)]
 
@@ -272,11 +292,12 @@ flowchart LR
 | Componente | Responsabilidad |
 |---|---|
 | Frontend | Iniciar tareas, mostrar progreso y permitir revisión |
-| Minerva API | Autorización, almacenamiento, persistencia y tareas |
-| AI-Service | Extracción, chunking, llamadas IA y validación |
-| llama.cpp Chat | Generar jerarquía curricular JSON |
-| llama.cpp Embeddings | Vectorizar unidad, tema, concepto y consultas futuras |
-| PostgreSQL/pgvector | Conservar nodos y vectores `768` |
+| Minerva API | Autorización, almacenamiento, persistencia, tareas y recuperación de candidatos (léxica y vectorial) |
+| AI-Service | Extracción, chunking, embeddings, juicio por concepto y validación |
+| llama.cpp Chat | Generar jerarquía curricular JSON; juez local de conceptos |
+| llama.cpp Embeddings | Vectorizar nodos, fragmentos de fuentes y conceptos |
+| Claude | Juez opcional de conceptos |
+| PostgreSQL/pgvector | Conservar nodos, fragmentos y vectores `768` |
 | MinIO/S3 | Conservar documentos originales |
 
 ## Documentos soportados
@@ -346,30 +367,107 @@ académicos, y no genera unidades o conceptos fuera del documento recibido.
 
 ### Chunking
 
-La configuración actual utiliza:
-
-```text
-CHUNK_SIZE = 1500 caracteres
-CHUNK_OVERLAP = 150 caracteres
-```
+| Uso | Tamaño | Solapamiento |
+|---|---|---|
+| Extracción de materia (chat) | 1500 caracteres | 150 |
+| Fuentes del grupo (RAG) | 1000 caracteres | 100 |
 
 El solapamiento conserva contexto entre fragmentos consecutivos y evita que
-una unidad, tema o concepto quede cortado entre dos llamadas al modelo.
+una unidad, tema, concepto o definición quede cortado entre dos fragmentos.
+
+## Alimentación de conceptos del grupo
+
+```mermaid
+sequenceDiagram
+    actor Usuario
+    participant Frontend
+    participant API as Minerva API
+    participant AI as AI-Service
+    participant Juez as Juez (Claude o llama.cpp)
+    participant DB as PostgreSQL pgvector
+
+    Usuario->>Frontend: Generar contenido desde las fuentes
+    Frontend->>API: POST /api/grupos/{id}/curriculo/generar (árbol del editor)
+    API->>AI: Embeddings de conceptos nuevos del árbol
+    API->>DB: Búsqueda léxica sobre todos los fragmentos del grupo
+    API->>DB: Vecinos vectoriales si no hay definición léxica
+    API->>AI: Tarea CURRICULUM_GENERATE con candidatos por concepto
+    loop Por concepto (concurrencia limitada)
+        AI->>Juez: Concepto + hasta 5 candidatos con contexto
+        Juez-->>AI: tipo, candidato y texto literal
+        AI->>AI: Verificar la cita contra la fuente
+    end
+    AI-->>API: Árbol con contenido propuesto
+    API-->>Frontend: COMPLETADA
+```
+
+### Recuperación de candidatos (Minerva API)
+
+1. **Léxica:** busca el nombre del concepto (sin acentos ni mayúsculas, como
+   palabra completa) en todos los fragmentos del grupo. Los fragmentos con
+   forma de definición (`X es…`, `X se define como…`, `se denomina X`) van
+   primero y en orden de documento.
+2. **Vectorial:** si no hay definición léxica, agrega vecinos por distancia
+   coseno (umbral `0.55`) con el embedding del concepto del grupo.
+3. A cada candidato se le añade el fragmento anterior y el posterior.
+
+Los embeddings de conceptos del grupo se guardan en
+`conocimiento_curriculo_grupo`, identificados por el hash del texto del
+concepto (`Unidad: … / Tema: … / Concepto: …`); así funcionan con conceptos
+sin guardar o renombrados.
+
+### Juicio por concepto (AI-Service)
+
+El juez recibe el concepto y hasta 5 candidatos y responde con un JSON:
+
+```json
+{ "tipo": "definicion", "candidato": 2, "texto": "Scrum es un marco de trabajo…" }
+```
+
+- `tipo`: `definicion`, `informacion_relevante` o `ninguna`.
+- `texto` debe aparecer **literalmente** en el candidato citado (se ignoran
+  mayúsculas, acentos y puntuación). Si no, se reintenta una vez con la
+  corrección y luego se descarta.
+- Se rechazan preguntas, instrucciones y textos de más de 600 caracteres.
+- Solo se usa lo que está en las fuentes, nunca conocimiento del modelo.
+
+### Errores y resultados parciales
+
+- Fallos temporales del proveedor (timeout, 429, 5xx) se reintentan con espera.
+- Si un concepto falla, los demás continúan; el resultado incluye
+  `CONCEPTOS_NO_REVISADOS`. Si fallan todos, la tarea termina en `ERROR`.
+- Sin contenido útil: `SIN_INFORMACION_RELEVANTE`.
+- Al usuario solo llegan mensajes comprensibles; el detalle técnico queda en
+  los logs.
+
+### Logs para depuración
+
+| Evento | Contenido |
+|---|---|
+| `TAREA_CURRICULO_INICIO` | tarea, grupo y cantidad de candidatos |
+| `CORRELACIONES_ENTRANTES` | conceptos, candidatos y concurrencia |
+| `CONCEPTO_REVISION` | posición `n/total`, concepto y candidatos |
+| `JUICIO_EVIDENCIA` | proveedor, modelo, origen y fragmento de cada candidato |
+| `JUICIO_JSON` | respuesta del modelo (truncada) por intento |
+| `JUICIO_RESULTADO` | tipo, documento, fragmento y duración |
+| `JUICIO_CORRECCION` / `JUICIO_DESCARTADO` | por qué se pidió corrección o se descartó |
+| `MODELO_REINTENTO` | reintentos por fallos temporales |
+| `CONCEPTO_FALLIDO` / `TAREA_ERROR` | detalle técnico y traza |
+| `ALIMENTACION_CONCEPTOS` | totales: revisados, relevantes, fallidos y contenidos |
 
 ## Embeddings
 
 Se usa un modelo de embeddings independiente del chat.
 
-La tabla `conocimiento_materia` conserva:
+| Tabla | Contenido |
+|---|---|
+| `conocimiento_materia` | Nodos del plan de la materia (unidad, tema, concepto) |
+| `conocimiento_grupo` | Fragmentos de las fuentes de cada grupo |
+| `conocimiento_curriculo_grupo` | Conceptos del currículo de cada grupo |
 
-- materia;
-- documento asociado;
-- tipo de nodo;
-- ID del nodo;
-- ruta semántica;
-- texto representativo;
-- embedding `VECTOR(768)`;
-- modelo utilizado.
+Todas conservan el embedding `VECTOR(768)` y el modelo utilizado.
+`conocimiento_materia` además guarda materia, documento, tipo e ID de nodo, ruta
+semántica y texto representativo.
 
 Ejemplo de ruta:
 
@@ -379,21 +477,39 @@ Unidad: Servicios de Red
 / Concepto: DNS
 ```
 
-Los embeddings se generan por lotes de hasta 32 nodos.
-
-Actualmente este embedding aplica al **arbol confirmado de materia**. La
-indexación RAG de fuentes dentro de grupos no se considera terminada en esta
-revisión.
+Los embeddings se generan por lotes de hasta 32 textos. Las fuentes se
+deduplican por checksum SHA-256, por lo que un mismo PDF no se procesa dos
+veces.
 
 ## Providers
 
-El provider se configura con `AI_PROVIDER`:
+`AI_PROVIDER` selecciona el proveedor general (chat y embeddings):
 
 ```properties
 AI_PROVIDER=llama-cpp
 AI_PROVIDER=ollama
 AI_PROVIDER=claude
 ```
+
+El chat y el juez de conceptos pueden asignarse por separado, por ejemplo
+llama.cpp para chat y embeddings y Claude solo como juez:
+
+```properties
+AI_CHAT_PROVIDER=llama-cpp
+AI_JUDGE_PROVIDER=claude
+ANTHROPIC_API_KEY=
+ANTHROPIC_MODEL=claude-sonnet-4-6
+AI_JUDGE_CONCURRENCY=4
+```
+
+Para usar el modelo local como juez, `AI_JUDGE_PROVIDER=llama-cpp`. Si no se
+define, el juez usa el mismo proveedor que el chat.
+
+- Al arrancar se registra `AI_SERVICE_JUDGE: proveedor=..., modelo=...`.
+- Si `AI_JUDGE_PROVIDER` apunta a un proveedor que no está cargado, el servicio
+  no arranca y lo indica, en vez de usar otro modelo en silencio.
+- `AI_JUDGE_CONCURRENCY` limita las revisiones de conceptos en paralelo.
+- `ANTHROPIC_API_KEY` es secreta: va solo en `.env`, que no se versiona.
 
 Llama.cpp es el modo recomendado para servidor local.
 
@@ -529,16 +645,22 @@ Variables principales:
 
 ```properties
 AI_PROVIDER=llama-cpp
+AI_CHAT_PROVIDER=llama-cpp
+AI_JUDGE_PROVIDER=llama-cpp
+AI_JUDGE_CONCURRENCY=4
 AI_SERVICE_PORT=8000
 AI_SERVICE_API_KEY=clave-interna-larga
 LLAMACPP_CHAT_BASE_URL=http://127.0.0.1:9931/v1
 LLAMACPP_EMBEDDINGS_BASE_URL=http://127.0.0.1:9932/v1
 LLAMACPP_TIMEOUT=900s
+ANTHROPIC_API_KEY=
+ANTHROPIC_MODEL=claude-sonnet-4-6
 AI_SERVICE_MAX_PDF_BYTES=10485760
 AI_SERVICE_MAX_EXTRACTED_CHARS=1000000
 ```
 
-No compartas `AI_SERVICE_API_KEY` ni `.env`.
+`ANTHROPIC_API_KEY` solo es necesaria si Claude actúa como chat o juez.
+No compartas `AI_SERVICE_API_KEY`, `ANTHROPIC_API_KEY` ni `.env`.
 
 ## API principal
 
@@ -646,6 +768,56 @@ DELETE /v1/tareas/{tareaId}
 X-AI-Service-Key: <clave>
 ```
 
+### Alimentación de conceptos del grupo
+
+```http
+POST /v1/tareas
+X-AI-Service-Key: <clave>
+Content-Type: application/json
+```
+
+```json
+{
+  "tipo": "CURRICULUM_GENERATE",
+  "datos": {
+    "grupoId": "uuid",
+    "materiaNombre": "Ingeniería de Software",
+    "arbol": { "id": "…", "tipo": "materia", "nombre": "…", "hijos": [] },
+    "fuentes": [
+      { "documentoId": "…", "checksumSha256": "…", "nombre": "guia.pdf" }
+    ],
+    "fuentesProcesadas": [],
+    "modoFusion": "conservadora",
+    "correlacionesRag": [
+      {
+        "nodoId": "id-del-concepto-en-el-arbol",
+        "documentoId": "…",
+        "documentoNombre": "guia.pdf",
+        "indiceFragmento": 8,
+        "texto": "…",
+        "textoAnterior": "…",
+        "textoPosterior": "…",
+        "distancia": 0.0,
+        "origen": "LEXICA_DEFINICION"
+      }
+    ]
+  }
+}
+```
+
+`correlacionesRag` lo calcula Minerva API; `nodoId` es el ID del concepto en el
+árbol enviado y `origen` es `LEXICA_DEFINICION`, `LEXICA` o `VECTORIAL`. Los
+candidatos de cada concepto llegan ya ordenados por prioridad (máximo 5).
+
+La consulta de estado es la misma (`GET /v1/tareas/{tareaId}`). Mientras corre,
+`progreso` muestra `Verificando [concepto] n/total`. El resultado trae el
+`arbol` con el contenido agregado (`origen: "ia"`, pendiente de revisión),
+`fuentesProcesadas` y `errores` (`SIN_INFORMACION_RELEVANTE`,
+`CONCEPTOS_NO_REVISADOS`).
+
+`POST /curriculum/generate` (multipart, campo `request`) ejecuta el mismo
+proceso de forma síncrona.
+
 ### Embeddings
 
 ```http
@@ -673,8 +845,9 @@ X-AI-Service-Key: <clave>
 Content-Type: multipart/form-data
 ```
 
-Actualmente el backend persiste el resultado para grupos solo en codigo
-preparatorio. El flujo de materia es el integrado y validado en esta revision.
+Campo `file`. Extrae el texto, lo divide en fragmentos de 1000 caracteres con
+100 de solapamiento y devuelve cada fragmento con su embedding. Minerva API
+los guarda en `conocimiento_grupo` y reutiliza el resultado por checksum.
 
 ## Levantar
 

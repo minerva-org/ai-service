@@ -27,16 +27,6 @@ public record CurriculumGenerationRequest(
         correlacionesRag = correlacionesRag == null ? new ArrayList<>() : List.copyOf(correlacionesRag);
     }
 
-    public CurriculumGenerationRequest(
-            String grupoId,
-            JsonNode arbol,
-            List<FuenteNueva> fuentes,
-            List<FuenteProcesada> fuentesProcesadas,
-            String modoFusion) {
-        this(grupoId, arbol, materiaName(arbol), fuentes,
-                fuentesProcesadas, modoFusion, List.of());
-    }
-
     private static String materiaName(JsonNode arbol) {
         if (arbol == null || !arbol.isObject()) {
             return "";
@@ -59,13 +49,14 @@ public record CurriculumGenerationRequest(
     }
 
     public record CorrelacionRag(
-            @NotBlank String tipoNodo,
             @NotBlank String nodoId,
-            @NotBlank String ruta,
             @NotBlank String documentoId,
             @NotBlank String documentoNombre,
             int indiceFragmento,
             @NotBlank String texto,
-            double distancia) {
+            String textoAnterior,
+            String textoPosterior,
+            double distancia,
+            String origen) {
     }
 }

@@ -1,6 +1,7 @@
 package com.minerva.aiservice.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -120,7 +121,6 @@ class TaskStoreServiceTest {
                 List.of());
         when(curriculumService.generate(
                 any(CurriculumGenerationRequest.class),
-                any(org.springframework.web.multipart.MultipartFile[].class),
                 any(Consumer.class)))
                 .thenReturn(response);
 
@@ -173,7 +173,6 @@ class TaskStoreServiceTest {
                         true)));
         when(curriculumService.generate(
                 any(CurriculumGenerationRequest.class),
-                any(org.springframework.web.multipart.MultipartFile[].class),
                 any(Consumer.class)))
                 .thenReturn(response);
 
@@ -212,7 +211,6 @@ class TaskStoreServiceTest {
 
         when(curriculumService.generate(
                 any(CurriculumGenerationRequest.class),
-                any(org.springframework.web.multipart.MultipartFile[].class),
                 any(Consumer.class)))
                 .thenThrow(new IllegalStateException("Ollama no disponible"));
 
@@ -230,8 +228,43 @@ class TaskStoreServiceTest {
         }
 
         assertEquals("ERROR", status.estado());
-        assertEquals("Ollama no disponible", status.error());
+        assertEquals(UserFacingErrors.UNEXPECTED, status.error());
+        assertFalse(status.error().contains("Ollama"));
         assertEquals(null, status.resultado());
+    }
+
+    @Test
+    void showsFriendlyMessageWhenProviderIsUnavailable() throws Exception {
+        var arbol = mapper.createObjectNode();
+        arbol.put("id", "MAT-1");
+        arbol.put("tipo", "materia");
+        arbol.put("nombre", "Materia");
+        arbol.putArray("hijos");
+        var datos = mapper.createObjectNode();
+        datos.put("grupoId", "GRP-1");
+        datos.set("arbol", arbol);
+        datos.putArray("fuentes");
+        datos.putArray("fuentesProcesadas");
+        when(curriculumService.generate(
+                any(CurriculumGenerationRequest.class),
+                any(Consumer.class)))
+                .thenThrow(new AiModelClient.ProviderRequestException(
+                        401, new RuntimeException("invalid x-api-key")));
+
+        var created = store.create(new TaskDtos.CreateRequest(
+                "CURRICULUM_GENERATE", datos));
+        TaskDtos.StatusResponse status = null;
+        for (int i = 0; i < 200; i++) {
+            status = store.get(created.tareaId());
+            if ("ERROR".equals(status.estado())) {
+                break;
+            }
+            TimeUnit.MILLISECONDS.sleep(25);
+        }
+
+        assertEquals(UserFacingErrors.REJECTED, status.error());
+        assertFalse(status.error().contains("401"));
+        assertFalse(status.error().contains("x-api-key"));
     }
 
     @Test

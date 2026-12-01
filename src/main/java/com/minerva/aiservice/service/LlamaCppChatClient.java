@@ -21,7 +21,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
-@ConditionalOnProperty(name = "ai.provider", havingValue = "llama-cpp")
+@ConditionalOnProperty(name = "ai.chat-provider", havingValue = "llama-cpp")
 @Primary
 public class LlamaCppChatClient implements AiModelClient {
     private static final Logger LOGGER =

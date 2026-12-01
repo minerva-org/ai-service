@@ -9,7 +9,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.multipart.MultipartFile;
 
 import com.minerva.aiservice.dto.CurriculumGenerationRequest;
 import com.minerva.aiservice.dto.CurriculumGenerationResponse;
@@ -30,8 +29,7 @@ public class CurriculumGenerationController {
 
     @PostMapping(value = "/generate", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<CurriculumGenerationResponse> generate(
-            @Valid @RequestPart("request") CurriculumGenerationRequest request,
-            @RequestPart(value = "files", required = false) MultipartFile[] files) {
+            @Valid @RequestPart("request") CurriculumGenerationRequest request) {
         long startedAt = System.nanoTime();
         LOGGER.log(Level.INFO,
                 "PETICION_RECIBIDA: operacion=CURRICULUM_GENERATE, grupo={0}, fuentesNuevas={1}",
@@ -40,7 +38,7 @@ public class CurriculumGenerationController {
                         request.fuentes().size()});
         try {
             CurriculumGenerationResponse response =
-                    service.generate(request, files);
+                    service.generate(request);
             LOGGER.log(Level.INFO,
                     "PETICION_COMPLETADA: operacion=CURRICULUM_GENERATE, grupo={0}, duracionMs={1}",
                     new Object[]{
