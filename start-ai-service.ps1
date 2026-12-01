@@ -118,7 +118,7 @@ if (-not (Test-TcpPort $chatPort)) {
 $embedding = $null
 if (-not (Test-TcpPort $embeddingPort)) {
     $embedding = Start-Process -FilePath $llamaServer `
-        -ArgumentList "--model `"$embeddingModel`" --host 127.0.0.1 --port $embeddingPort --embedding --pooling cls$embeddingGpuArgs" `
+        -ArgumentList "--model `"$embeddingModel`" --host 127.0.0.1 --port $embeddingPort --embedding --pooling cls --batch-size 1024 --ubatch-size 1024$embeddingGpuArgs" `
         -WorkingDirectory $PSScriptRoot `
         -RedirectStandardOutput $embeddingOutLog `
         -RedirectStandardError $embeddingErrLog `

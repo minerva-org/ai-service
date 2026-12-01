@@ -41,12 +41,22 @@ class DocumentRagServiceTest {
 
     @Test
     void chunkPrefersWordBoundaryInsideOverlapWindow() {
-        String text = "x".repeat(1300) + " " + "y".repeat(300);
+        String text = "x".repeat(900) + " " + "y".repeat(300);
 
         var chunks = DocumentRagService.chunk(text);
 
         assertEquals(2, chunks.size());
         // El primer corte respeta el límite de palabra: no parte la secuencia de "y"
-        assertEquals("x".repeat(1300), chunks.get(0));
+        assertEquals("x".repeat(900), chunks.get(0));
+    }
+
+    @Test
+    void chunksStayBelowEmbeddingPhysicalBatchLimit() {
+        String text = "palabra ".repeat(1000);
+
+        var chunks = DocumentRagService.chunk(text);
+
+        assertFalse(chunks.isEmpty());
+        assertFalse(chunks.stream().anyMatch(chunk -> chunk.length() > DocumentRagService.CHUNK_SIZE));
     }
 }

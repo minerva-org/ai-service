@@ -1,11 +1,7 @@
 package com.minerva.aiservice.service;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -94,7 +90,7 @@ public class TaskStoreService {
                 runCurriculumTask(record, request.datos());
             }
         });
-        record.future = future;
+        storeFuture(tareaId, record, future);
         return new TaskDtos.CreateResponse(tareaId);
     }
 
@@ -141,7 +137,7 @@ public class TaskStoreService {
                         null);
             }
         });
-        record.future = future;
+        storeFuture(tareaId, record, future);
         return new TaskDtos.CreateResponse(tareaId);
     }
 
@@ -206,11 +202,10 @@ public class TaskStoreService {
         try {
             CurriculumGenerationRequest request =
                     curriculumRequest(datos);
-            MultipartFile[] files = curriculumFiles(datos);
             var response =
                     curriculumGenerationService.generate(
                             request,
-                            files,
+                            new MultipartFile[0],
                             progress -> update(
                                     record.tareaId,
                                     "PROCESANDO",
@@ -236,8 +231,9 @@ public class TaskStoreService {
                     new Object[]{record.tareaId,
                             exception.getClass().getSimpleName(),
                             exception.getMessage()});
+            String errorMessage = exception.getMessage();
             update(record.tareaId, "ERROR",
-                    null, exception.getMessage(), null);
+                    null, errorMessage, null);
         }
     }
 
@@ -373,42 +369,49 @@ public class TaskStoreService {
             }
         }
 
+        List<CurriculumGenerationRequest.CorrelacionRag> correlations =
+                new ArrayList<>();
+        JsonNode correlationsNode = datos.get("correlacionesRag");
+        if (correlationsNode != null && correlationsNode.isArray()) {
+            for (JsonNode correlation : correlationsNode) {
+                correlations.add(
+                        new CurriculumGenerationRequest.CorrelacionRag(
+                                text(correlation, "tipoNodo"),
+                                text(correlation, "nodoId"),
+                                text(correlation, "ruta"),
+                                text(correlation, "documentoId"),
+                                text(correlation, "documentoNombre"),
+                                correlation.path("indiceFragmento").asInt(-1),
+                                text(correlation, "texto"),
+                                correlation.path("distancia").asDouble()));
+            }
+        }
+
         return new CurriculumGenerationRequest(
                 grupoId,
                 arbol,
                 materiaNombre,
                 fuentes,
                 processed,
-                text(datos, "modoFusion"));
+                text(datos, "modoFusion"),
+                correlations);
     }
 
-    private MultipartFile[] curriculumFiles(JsonNode datos) {
-        JsonNode archivos = datos.get("archivos");
-        if (archivos == null || !archivos.isArray()) {
-            return new MultipartFile[0];
-        }
-
-        List<MultipartFile> files = new ArrayList<>();
-        for (JsonNode archivo : archivos) {
-            String nombre = text(archivo, "nombre");
-            String base64 = text(archivo, "contenidoBase64");
-            if (nombre.isBlank() || base64.isBlank()) {
-                continue;
-            }
-            byte[] content;
-            try {
-                content = Base64.getDecoder().decode(base64);
-            } catch (IllegalArgumentException exception) {
-                throw new InvalidTaskRequestException(
-                        "contenidoBase64 no es una cadena base64 valida.");
-            }
-            files.add(new ByteArrayMultipartFile(
-                    "files",
-                    nombre,
-                    "application/pdf",
-                    content));
-        }
-        return files.toArray(MultipartFile[]::new);
+    private void storeFuture(
+            String tareaId,
+            TaskRecord localRecord,
+            Future<?> future) {
+        localRecord.future = future;
+        tasks.computeIfPresent(tareaId, (id, record) ->
+                new TaskRecord(
+                        record.tareaId,
+                        record.tipo,
+                        record.estado,
+                        record.progreso,
+                        record.error,
+                        record.resultado,
+                        record.expiresAt,
+                        future));
     }
 
     private void update(
@@ -504,61 +507,4 @@ public class TaskStoreService {
         }
     }
 
-    private static final class ByteArrayMultipartFile implements MultipartFile {
-        private final String name;
-        private final String originalFilename;
-        private final String contentType;
-        private final byte[] content;
-
-        private ByteArrayMultipartFile(
-                String name,
-                String originalFilename,
-                String contentType,
-                byte[] content) {
-            this.name = name;
-            this.originalFilename = originalFilename;
-            this.contentType = contentType;
-            this.content = content;
-        }
-
-        @Override
-        public String getName() {
-            return name;
-        }
-
-        @Override
-        public String getOriginalFilename() {
-            return originalFilename;
-        }
-
-        @Override
-        public String getContentType() {
-            return contentType;
-        }
-
-        @Override
-        public boolean isEmpty() {
-            return content.length == 0;
-        }
-
-        @Override
-        public long getSize() {
-            return content.length;
-        }
-
-        @Override
-        public byte[] getBytes() {
-            return content.clone();
-        }
-
-        @Override
-        public InputStream getInputStream() {
-            return new ByteArrayInputStream(content);
-        }
-
-        @Override
-        public void transferTo(java.io.File dest) throws IOException {
-            java.nio.file.Files.write(dest.toPath(), content);
-        }
-    }
 }

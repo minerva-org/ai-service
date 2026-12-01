@@ -13,8 +13,8 @@ import lombok.RequiredArgsConstructor;
 @Service
 @RequiredArgsConstructor
 public class DocumentRagService {
-    static final int CHUNK_SIZE = 1500;
-    static final int CHUNK_OVERLAP = 150;
+    static final int CHUNK_SIZE = 1000;
+    static final int CHUNK_OVERLAP = 100;
     private static final int BATCH_SIZE = 32;
 
     private final DocumentTextExtractor documentTextExtractor;

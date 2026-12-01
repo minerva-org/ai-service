@@ -14,43 +14,18 @@ final class CurriculumGenerationSchema {
 
     static Map<String, Object> schema() {
         Map<String, Object> contentItem = Map.of(
-                "type", "object",
-                "properties", Map.of(
-                        "conceptoId", Map.of("type", "string", "minLength", 1),
-                        "descripcion", Map.of("type", "string", "minLength", 1)),
-                "required", List.of("conceptoId", "descripcion"),
-                "additionalProperties", false);
-
-        Map<String, Object> newNodeContent = Map.of(
-                "type", "object",
-                "properties", Map.of(
-                        "descripcion", Map.of("type", "string", "minLength", 1)),
-                "required", List.of("descripcion"),
-                "additionalProperties", false);
-
-        Map<String, Object> newNode = Map.of(
-                "type", "object",
-                "properties", Map.of(
-                        "tipo", Map.of("type", "string",
-                                "enum", List.of("unidad", "tema", "concepto")),
-                        "nombre", Map.of("type", "string", "minLength", 1),
-                        "parentId", Map.of("type", "string", "minLength", 1),
-                        "contenido", Map.of(
-                                "type", "array",
-                                "items", newNodeContent)),
-                "required", List.of("tipo", "nombre", "parentId"),
-                "additionalProperties", false);
+                "type", "string",
+                "minLength", 1);
 
         return Map.of(
                 "type", "object",
                 "properties", Map.of(
-                        "contenidos", Map.of(
+                        "relevante", Map.of("type", "boolean"),
+                        "contenido", Map.of(
                                 "type", "array",
-                                "items", contentItem),
-                        "nodos", Map.of(
-                                "type", "array",
-                                "items", newNode)),
-                "required", List.of("contenidos", "nodos"),
+                                "items", contentItem,
+                                "maxItems", 1)),
+                "required", List.of("relevante", "contenido"),
                 "additionalProperties", false);
     }
 
@@ -91,59 +66,25 @@ final class CurriculumGenerationSchema {
     static List<String> validate(JsonNode operations) {
         List<String> errors = new ArrayList<>();
         if (operations == null || !operations.isObject()) {
-            errors.add("$.operaciones: se esperaba un objeto.");
+            errors.add("$.juicio: se esperaba un objeto.");
             return errors;
         }
-
-        JsonNode contenidos = operations.get("contenidos");
-        if (contenidos == null || !contenidos.isArray()) {
-            errors.add("$.operaciones.contenidos: se esperaba una lista.");
-        } else {
-            for (int i = 0; i < contenidos.size(); i++) {
-                JsonNode item = contenidos.get(i);
-                String path = "$.operaciones.contenidos[" + i + "]";
-                if (item == null || !item.isObject()) {
-                    errors.add(path + ": se esperaba un objeto.");
-                    continue;
-                }
-                requireText(item, "conceptoId", path, errors);
-                requireText(item, "descripcion", path, errors);
-            }
+        JsonNode relevante = operations.get("relevante");
+        if (relevante == null || !relevante.isBoolean()) {
+            errors.add("$.juicio.relevante: se esperaba un booleano.");
         }
-
-        JsonNode nodos = operations.get("nodos");
-        if (nodos == null || !nodos.isArray()) {
-            errors.add("$.operaciones.nodos: se esperaba una lista.");
+        JsonNode contenido = operations.get("contenido");
+        if (contenido == null || !contenido.isArray()) {
+            errors.add("$.juicio.contenido: se esperaba una lista.");
+        } else if (contenido.size() > 1) {
+            errors.add("$.juicio.contenido: máximo 1 descripcion.");
         } else {
-            Set<String> types = Set.of("unidad", "tema", "concepto");
-            for (int i = 0; i < nodos.size(); i++) {
-                JsonNode item = nodos.get(i);
-                String path = "$.operaciones.nodos[" + i + "]";
-                if (item == null || !item.isObject()) {
-                    errors.add(path + ": se esperaba un objeto.");
-                    continue;
-                }
-                requireText(item, "tipo", path, errors);
-                requireText(item, "nombre", path, errors);
-                requireText(item, "parentId", path, errors);
-                JsonNode type = item.get("tipo");
-                if (type != null && type.isString()
-                        && !types.contains(type.asString())) {
-                    errors.add(path + ".tipo: tipo de nodo no permitido.");
-                }
-                JsonNode contenido = item.get("contenido");
-                if (contenido != null && !contenido.isArray()) {
-                    errors.add(path + ".contenido: se esperaba una lista.");
-                } else if (contenido != null) {
-                    for (int j = 0; j < contenido.size(); j++) {
-                        JsonNode content = contenido.get(j);
-                        if (content == null || !content.isObject()) {
-                            errors.add(path + ".contenido[" + j + "]: se esperaba un objeto.");
-                            continue;
-                        }
-                        requireText(content, "descripcion",
-                                path + ".contenido[" + j + "]", errors);
-                    }
+            for (int i = 0; i < contenido.size(); i++) {
+                JsonNode description = contenido.get(i);
+                if (description == null || !description.isTextual()
+                        || description.asText().isBlank()) {
+                    errors.add("$.juicio.contenido[" + i
+                            + "]: se esperaba texto no vacio.");
                 }
             }
         }

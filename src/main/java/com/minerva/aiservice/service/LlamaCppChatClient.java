@@ -12,6 +12,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -163,6 +164,12 @@ public class LlamaCppChatClient implements AiModelClient {
             LOGGER.log(Level.SEVERE,
                     "LLAMA_CPP_CHAT_ERROR: modelo={0}, detalle={1}",
                     new Object[]{model, exception.getMessage()});
+            if (exception instanceof HttpStatusCodeException statusException
+                    && statusException.getStatusCode().is4xxClientError()) {
+                throw new ProviderRequestException(
+                        statusException.getStatusCode().value(),
+                        exception);
+            }
             throw new ProviderUnavailableException(
                     "LlamaCppChat no está disponible.",
                     exception);

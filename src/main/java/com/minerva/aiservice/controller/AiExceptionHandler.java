@@ -196,26 +196,6 @@ public class AiExceptionHandler {
                 exception.getValidationErrors());
     }
 
-    @ExceptionHandler(CurriculumGenerationService.InvalidCurriculumOutputException.class)
-    public ResponseEntity<Map<String, Object>> handleInvalidCurriculumOutput(
-            CurriculumGenerationService.InvalidCurriculumOutputException exception) {
-        LOGGER.log(Level.WARNING,
-                "AI_SERVICE_INVALID_CURRICULUM_OUTPUT: " + exception.getMessage());
-        return errorWithValidation(
-                HttpStatus.BAD_GATEWAY,
-                "INVALID_CURRICULUM_OUTPUT",
-                exception.getMessage(),
-                exception.getValidationErrors());
-    }
-
-    @ExceptionHandler(CurriculumGenerationService.NoRelevantCurriculumException.class)
-    public ResponseEntity<Map<String, Object>> handleNoRelevantCurriculum(
-            CurriculumGenerationService.NoRelevantCurriculumException exception) {
-        LOGGER.log(Level.INFO, "AI_SERVICE_NO_RELEVANT_CURRICULUM");
-        return error(HttpStatus.UNPROCESSABLE_CONTENT,
-                "SIN_INFORMACION_RELEVANTE",
-                exception.getMessage());
-    }
 
     private static ResponseEntity<Map<String, Object>> error(
             HttpStatusCode status,
