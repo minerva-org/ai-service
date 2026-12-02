@@ -9,6 +9,14 @@ public interface AiModelClient {
 
     boolean isConfiguredModelAvailable();
 
+    /**
+     * Solicitudes que el proveedor puede atender a la vez, si lo informa (los
+     * slots de llama.cpp). Vacío si es ilimitado o no se pudo consultar.
+     */
+    default java.util.OptionalInt maxConcurrentRequests() {
+        return java.util.OptionalInt.empty();
+    }
+
     <T> T generateJson(String systemPrompt, String userPrompt, Class<T> responseType);
 
     String generateStructured(

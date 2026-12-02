@@ -27,6 +27,8 @@ public class LlamaCppChatClient implements AiModelClient {
     private static final Logger LOGGER =
             Logger.getLogger(LlamaCppChatClient.class.getName());
     private final RestClient restClient;
+    private final String serverRoot;
+    private volatile java.util.OptionalInt slots = java.util.OptionalInt.empty();
     private final ObjectMapper objectMapper;
     private final String model;
     private final int maxOutputTokens;
@@ -44,6 +46,7 @@ public class LlamaCppChatClient implements AiModelClient {
                     "ai.llamacpp.max-output-tokens debe ser positivo.");
         }
         this.maxOutputTokens = maxOutputTokens;
+        this.serverRoot = baseUrl.replaceAll("/+v1/*$", "");
         JdkClientHttpRequestFactory requestFactory =
                 new JdkClientHttpRequestFactory(
                         HttpClient.newBuilder()
@@ -81,6 +84,30 @@ public class LlamaCppChatClient implements AiModelClient {
                     "LlamaCppChat no está disponible.",
                     exception);
         }
+    }
+
+    /** Slots de llama-server (--parallel); se guardan al primer acierto. */
+    @Override
+    public java.util.OptionalInt maxConcurrentRequests() {
+        java.util.OptionalInt known = slots;
+        if (known.isPresent()) {
+            return known;
+        }
+        try {
+            JsonNode props = restClient.get()
+                    .uri(java.net.URI.create(serverRoot + "/props"))
+                    .retrieve()
+                    .body(JsonNode.class);
+            int total = props == null ? 0 : props.path("total_slots").asInt(0);
+            if (total > 0) {
+                slots = java.util.OptionalInt.of(total);
+            }
+        } catch (RestClientException exception) {
+            LOGGER.log(Level.WARNING,
+                    "LLAMA_CPP_SLOTS_NO_DISPONIBLES: detalle={0}",
+                    exception.getMessage());
+        }
+        return slots;
     }
 
     @Override
@@ -164,11 +191,16 @@ public class LlamaCppChatClient implements AiModelClient {
                 throw new InvalidModelResponseException(
                         "LlamaCppChat devolvió una respuesta vacía.");
             }
+            JsonNode timings = response.path("timings");
             LOGGER.log(Level.INFO,
-                    "LLAMA_CPP_CHAT_RESPUESTA: modelo={0}, respuestaChars={1}, duracionMs={2}",
+                    "LLAMA_CPP_CHAT_RESPUESTA: modelo={0}, respuestaChars={1}, duracionMs={2}, tokensEntrada={3}, tokensSalida={4}, prefillMs={5}, generacionMs={6}",
                     new Object[]{model,
                             content.asText().length(),
-                            (System.nanoTime() - startedAt) / 1_000_000});
+                            (System.nanoTime() - startedAt) / 1_000_000,
+                            response.path("usage").path("prompt_tokens").asText("?"),
+                            response.path("usage").path("completion_tokens").asText("?"),
+                            timings.path("prompt_ms").asText("?"),
+                            timings.path("predicted_ms").asText("?")});
             return content.asText();
         } catch (RestClientException exception) {
             TaskCancellation.throwIfCancelled();

@@ -20,6 +20,8 @@ final class CurriculumConceptJudge {
             Logger.getLogger(CurriculumConceptJudge.class.getName());
     static final int MAX_QUOTE_CHARS = 600;
     static final int MAX_ATTEMPTS = 2;
+    private static final int MAX_EXISTING_ITEMS = 3;
+    private static final int MAX_EXISTING_CHARS = 300;
     private static final int LOGGED_RESPONSE_CHARS = 500;
 
     private static final String SYSTEM_PROMPT = """
@@ -41,6 +43,11 @@ final class CurriculumConceptJudge {
             - Rechaza preguntas, ejercicios, instrucciones, bibliografía y texto
               administrativo.
             - Si ningún candidato sirve, responde tipo "ninguna", candidato 0 y texto "".
+            - Si el concepto ya tiene contenido, se indica en "Contenido ya existente".
+              Elige solo información relevante que sea DISTINTA y aporte algo que
+              ese contenido no dice (otra definición, una característica, un
+              ejemplo o un uso). No repitas ni parafrasees lo existente. Si los
+              candidatos no aportan nada nuevo, responde tipo "ninguna".
             """;
 
     private final AiModelClient aiModelClient;
@@ -89,7 +96,7 @@ final class CurriculumConceptJudge {
                                 prompt,
                                 CurriculumGenerationSchema.schema()));
                 logRaw(concept, attempt, raw);
-                verdict = evaluate(raw, candidates);
+                verdict = evaluate(raw, candidates, concept.existingContent());
             } catch (AiModelClient.InvalidModelResponseException
                     | AiModelClient.ModelOutputTruncatedException exception) {
                 LOGGER.log(Level.WARNING,
@@ -115,7 +122,10 @@ final class CurriculumConceptJudge {
         return ConceptJudgment.NONE;
     }
 
-    private Verdict evaluate(String raw, List<CorrelacionRag> candidates) {
+    private Verdict evaluate(
+            String raw,
+            List<CorrelacionRag> candidates,
+            List<String> existingContent) {
         JsonNode judgment;
         try {
             judgment = objectMapper.reader()
@@ -145,6 +155,10 @@ final class CurriculumConceptJudge {
         if (CurriculumTextPolicy.isInstructionOrQuestion(quote)) {
             return problem("No uses preguntas ni instrucciones. Elige otro texto o responde tipo ninguna.");
         }
+        if (repeatsExisting(quote, existingContent)) {
+            return problem("Ese texto ya está en el contenido existente del concepto. "
+                    + "Elige información distinta de otro candidato o responde tipo ninguna.");
+        }
         CorrelacionRag chosen = candidates.get(index - 1);
         if (!CitationVerifier.isVerbatim(quote, chosen)) {
             return problem("El texto no aparece literalmente en el candidato " + index
@@ -157,13 +171,31 @@ final class CurriculumConceptJudge {
         return new Verdict(null, message);
     }
 
+    /** Igual o contenido en lo ya existente (o al revés), sin mayúsculas ni acentos. */
+    private static boolean repeatsExisting(String quote, List<String> existingContent) {
+        String normalizedQuote = CurriculumTextPolicy.normalizeName(quote);
+        for (String existing : existingContent) {
+            String normalizedExisting = CurriculumTextPolicy.normalizeName(existing);
+            if (normalizedExisting.isEmpty()) {
+                continue;
+            }
+            if (normalizedQuote.equals(normalizedExisting)
+                    || normalizedExisting.contains(normalizedQuote)
+                    || normalizedQuote.contains(normalizedExisting)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String buildUserPrompt(
             CurriculumConcept concept,
             List<CorrelacionRag> candidates) {
         StringBuilder prompt = new StringBuilder()
                 .append("Concepto: ").append(concept.name()).append('\n')
-                .append("Ruta: ").append(concept.ruta()).append("\n\n")
-                .append("Candidatos:\n\n");
+                .append("Ruta: ").append(concept.ruta()).append("\n\n");
+        appendExistingContent(prompt, concept.existingContent());
+        prompt.append("Candidatos:\n\n");
         for (int index = 0; index < candidates.size(); index++) {
             CorrelacionRag candidate = candidates.get(index);
             prompt.append("Candidato ").append(index + 1)
@@ -176,6 +208,22 @@ final class CurriculumConceptJudge {
                     .append("\n\n");
         }
         return prompt.toString();
+    }
+
+    private static void appendExistingContent(StringBuilder prompt, List<String> existing) {
+        if (existing.isEmpty()) {
+            return;
+        }
+        prompt.append("Contenido ya existente (no lo repitas):\n");
+        for (int index = 0; index < Math.min(MAX_EXISTING_ITEMS, existing.size()); index++) {
+            String item = existing.get(index);
+            prompt.append("- ")
+                    .append(item.length() > MAX_EXISTING_CHARS
+                            ? item.substring(0, MAX_EXISTING_CHARS) + "..."
+                            : item)
+                    .append('\n');
+        }
+        prompt.append('\n');
     }
 
     private static String originLabel(CorrelacionRag candidate) {

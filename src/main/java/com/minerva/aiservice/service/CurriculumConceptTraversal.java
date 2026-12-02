@@ -31,7 +31,8 @@ final class CurriculumConceptTraversal {
         if ("concepto".equalsIgnoreCase(type)
                 && !id.isBlank()
                 && !name.isBlank()) {
-            concepts.add(new CurriculumConcept(id, name, path));
+            concepts.add(new CurriculumConcept(
+                    id, name, path, existingContent(node)));
         }
         JsonNode children = node.get("hijos");
         if (children != null && children.isArray()) {
@@ -39,6 +40,21 @@ final class CurriculumConceptTraversal {
                 collect(child, path, concepts);
             }
         }
+    }
+
+    private static List<String> existingContent(JsonNode concept) {
+        JsonNode content = concept.get("contenido");
+        if (content == null || !content.isArray()) {
+            return List.of();
+        }
+        List<String> descriptions = new ArrayList<>();
+        for (JsonNode item : content) {
+            String description = text(item, "descripcion");
+            if (!description.isBlank()) {
+                descriptions.add(description);
+            }
+        }
+        return List.copyOf(descriptions);
     }
 
     private static String text(JsonNode node, String field) {

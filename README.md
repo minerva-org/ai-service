@@ -430,6 +430,11 @@ El juez recibe el concepto y hasta 5 candidatos y responde con un JSON:
   corrección y luego se descarta.
 - Se rechazan preguntas, instrucciones y textos de más de 600 caracteres.
 - Solo se usa lo que está en las fuentes, nunca conocimiento del modelo.
+- **Conceptos que ya tienen contenido siguen evaluándose.** El juez recibe hasta
+  3 contenidos existentes (marcados "no lo repitas") y solo debe elegir
+  información relevante que aporte algo distinto; si repite o parafrasea lo que
+  ya hay se pide corregir, y si no hay nada nuevo responde `ninguna`. El
+  contenido nuevo se agrega al existente, nunca lo reemplaza.
 
 ### Errores y resultados parciales
 
@@ -500,7 +505,7 @@ AI_CHAT_PROVIDER=llama-cpp
 AI_JUDGE_PROVIDER=claude
 ANTHROPIC_API_KEY=
 ANTHROPIC_MODEL=claude-sonnet-4-6
-AI_JUDGE_CONCURRENCY=4
+AI_JUDGE_CONCURRENCY=0
 ```
 
 Para usar el modelo local como juez, `AI_JUDGE_PROVIDER=llama-cpp`. Si no se
@@ -509,7 +514,10 @@ define, el juez usa el mismo proveedor que el chat.
 - Al arrancar se registra `AI_SERVICE_JUDGE: proveedor=..., modelo=...`.
 - Si `AI_JUDGE_PROVIDER` apunta a un proveedor que no está cargado, el servicio
   no arranca y lo indica, en vez de usar otro modelo en silencio.
-- `AI_JUDGE_CONCURRENCY` limita las revisiones de conceptos en paralelo.
+- `AI_JUDGE_CONCURRENCY` es un tope de revisiones de conceptos en paralelo.
+  Con `0` (por defecto) es automático: con llama.cpp se usan todos los slots
+  del servidor (`--parallel`, que el AI-Service consulta en `/props`) y con
+  otros proveedores 4. Un valor positivo limita ese número.
 - `ANTHROPIC_API_KEY` es secreta: va solo en `.env`, que no se versiona.
 
 Llama.cpp es el modo recomendado para servidor local.
@@ -585,16 +593,21 @@ como `--ctx-size` y `--parallel`:
 ```properties
 LLAMA_CHAT_CTX_SIZE=16384
 LLAMA_CHAT_PARALLEL=2
-AI_JUDGE_CONCURRENCY=2
 ```
 
 `LLAMA_CHAT_CTX_SIZE` es el contexto **total**: se divide entre los slots, así
 que cada llamada dispone de `CTX_SIZE / PARALLEL` tokens (8192 en el ejemplo).
 Un juicio con 5 candidatos ronda los 5 mil tokens de entrada, por lo que cada
-slot debe pasar de ese valor. `AI_JUDGE_CONCURRENCY` no debe superar
-`LLAMA_CHAT_PARALLEL`. Más contexto consume más VRAM; si ya está casi llena,
-baja el paralelismo o usa una cuantización menor. Sin estas variables,
-llama.cpp elige un contexto automático que puede quedar pequeño.
+slot debe pasar de ese valor. La concurrencia del juez se ajusta sola a
+`LLAMA_CHAT_PARALLEL` (ver `AI_JUDGE_CONCURRENCY`), así que subir los slots
+acelera la propagación sin tocar nada más. Más contexto consume más VRAM; si ya
+está casi llena, baja el paralelismo o usa una cuantización menor. Sin estas
+variables, llama.cpp elige un contexto automático que puede quedar pequeño.
+
+Para medir dónde se va el tiempo, cada respuesta del chat registra
+`LLAMA_CPP_CHAT_RESPUESTA` con `tokensEntrada`, `tokensSalida`, `prefillMs` y
+`generacionMs`, y la propagación termina con `REVISION_CONCEPTOS_COMPLETADA`
+(duración total y concurrencia usada).
 
 ### Límite de salida del chat
 
@@ -706,7 +719,7 @@ Variables principales:
 AI_PROVIDER=llama-cpp
 AI_CHAT_PROVIDER=llama-cpp
 AI_JUDGE_PROVIDER=llama-cpp
-AI_JUDGE_CONCURRENCY=4
+AI_JUDGE_CONCURRENCY=0
 AI_SERVICE_PORT=8000
 AI_SERVICE_API_KEY=clave-interna-larga
 LLAMACPP_CHAT_BASE_URL=http://127.0.0.1:9931/v1

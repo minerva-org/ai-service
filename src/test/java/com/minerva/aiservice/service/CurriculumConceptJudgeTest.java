@@ -163,6 +163,49 @@ class CurriculumConceptJudgeTest {
         verify(client, times(1)).generateStructured(anyString(), anyString(), anyMap());
     }
 
+    // Input: concepto que ya tiene una definición y un candidato nuevo que aporta otra cosa.
+    // Resultado esperado: el prompt incluye lo existente y se acepta el texto distinto.
+    @Test
+    void addsDifferentContentToAConceptThatAlreadyHasSome() {
+        String complement = "Scrum se organiza en sprints de duración fija, normalmente de dos semanas.";
+        answer("{\"tipo\":\"informacion_relevante\",\"candidato\":1,\"texto\":\"" + complement + "\"}");
+        var concept = new CurriculumConcept("C1", "Scrum", "Unidad > Scrum", List.of(DEFINITION));
+
+        var result = judge.judge(concept, List.of(candidate(1, complement)));
+
+        assertTrue(result.relevante());
+        assertEquals(List.of(complement), result.contenido());
+        verify(client).generateStructured(anyString(),
+                contains("Contenido ya existente"), anyMap());
+        verify(client).generateStructured(anyString(), contains(DEFINITION), anyMap());
+    }
+
+    // Input: el modelo vuelve a elegir justo lo que el concepto ya tiene.
+    // Resultado esperado: se pide corregir y, si insiste, no se agrega nada.
+    @Test
+    void rejectsTextTheConceptAlreadyHas() {
+        answer("{\"tipo\":\"definicion\",\"candidato\":1,\"texto\":\"" + DEFINITION + "\"}");
+        var concept = new CurriculumConcept("C1", "Scrum", "Unidad > Scrum",
+                List.of("scrum es un MARCO de trabajo liviano que ayuda a generar valor"));
+
+        var result = judge.judge(concept, List.of(candidate(1, DEFINITION)));
+
+        assertFalse(result.relevante());
+        verify(client).generateStructured(anyString(),
+                contains("ya está en el contenido existente"), anyMap());
+    }
+
+    // Un concepto sin contenido no debe mencionar contenido existente en el prompt.
+    @Test
+    void doesNotMentionExistingContentWhenThereIsNone() {
+        answer("{\"tipo\":\"ninguna\",\"candidato\":0,\"texto\":\"\"}");
+
+        judge.judge(CONCEPT, List.of(candidate(1, DEFINITION)));
+
+        verify(client, times(0)).generateStructured(anyString(),
+                contains("Contenido ya existente"), anyMap());
+    }
+
     private void answer(String json) {
         when(client.generateStructured(anyString(), anyString(), anyMap())).thenReturn(json);
     }

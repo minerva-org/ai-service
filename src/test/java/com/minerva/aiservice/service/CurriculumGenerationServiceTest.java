@@ -234,6 +234,42 @@ class CurriculumGenerationServiceTest {
         }
     }
 
+    // Input: concepto con una definición previa y un candidato que aporta información distinta.
+    // Resultado esperado: se agrega el contenido nuevo y se conserva el existente.
+    @Test
+    void appendsDifferentContentToAConceptThatAlreadyHasSome() throws Exception {
+        String complement = "Scrum organiza el trabajo en sprints de duración fija.";
+        var tree = (tools.jackson.databind.node.ObjectNode) tree(1);
+        var existing = (tools.jackson.databind.node.ObjectNode) tree.at("/hijos/0/hijos/0/hijos/0");
+        existing.putArray("contenido").addObject()
+                .put("id", "K1").put("descripcion", DEFINITION);
+        modelReplies(reply("informacion_relevante", 1, complement));
+
+        CurriculumGenerationResponse response = generate(tree,
+                List.of(candidate("C1", "DOC-2", 7, complement)));
+
+        JsonNode concept = concept(response, 0);
+        assertEquals(2, concept.path("contenido").size());
+        assertEquals(DEFINITION, descriptionOf(concept, 0));
+        assertEquals(complement, descriptionOf(concept, 1));
+        verify(client).generateStructured(anyString(),
+                org.mockito.ArgumentMatchers.contains("Contenido ya existente"), anyMap());
+    }
+
+    // El juez usa los slots de llama.cpp; el valor configurado solo funciona como tope.
+    @Test
+    void usesModelSlotsAsConcurrencyUnlessCapIsLower() {
+        var slots = java.util.OptionalInt.of(4);
+
+        assertEquals(4, CurriculumGenerationService.effectiveConcurrency(0, slots));
+        assertEquals(2, CurriculumGenerationService.effectiveConcurrency(2, slots));
+        assertEquals(4, CurriculumGenerationService.effectiveConcurrency(8, slots));
+        assertEquals(4, CurriculumGenerationService
+                .effectiveConcurrency(0, java.util.OptionalInt.empty()));
+        assertEquals(3, CurriculumGenerationService
+                .effectiveConcurrency(3, java.util.OptionalInt.empty()));
+    }
+
     private CurriculumGenerationResponse generate(
             JsonNode tree, List<CorrelacionRag> matches) {
         return service.generate(request(tree, matches));

@@ -39,7 +39,7 @@ public class CurriculumGenerationService {
     public CurriculumGenerationService(
             JudgeModelClientProvider judgeModelClientProvider,
             ObjectMapper objectMapper,
-            @Value("${ai.curriculum.judge-concurrency:4}")
+            @Value("${ai.curriculum.judge-concurrency:0}")
             int judgeConcurrency) {
         this(judgeModelClientProvider.get(),
                 objectMapper,
@@ -56,6 +56,22 @@ public class CurriculumGenerationService {
         this.objectMapper = objectMapper;
         this.retry = retry;
         this.judgeConcurrency = judgeConcurrency;
+    }
+
+    private static final int DEFAULT_CONCURRENCY = 4;
+
+    /**
+     * Con slots informados (llama.cpp) se usan todos, salvo que el tope
+     * configurado sea menor; sin ellos se usa el tope o el valor por defecto.
+     * Un tope de 0 significa automático.
+     */
+    static int effectiveConcurrency(int configuredCap, java.util.OptionalInt slots) {
+        if (slots.isPresent()) {
+            return configuredCap > 0
+                    ? Math.min(configuredCap, slots.getAsInt())
+                    : slots.getAsInt();
+        }
+        return configuredCap > 0 ? configuredCap : DEFAULT_CONCURRENCY;
     }
 
     public CurriculumGenerationResponse generate(
@@ -90,16 +106,23 @@ public class CurriculumGenerationService {
                                 request.correlacionesRag());
         List<CurriculumConcept> concepts =
                 CurriculumConceptTraversal.collect(request.arbol());
+        int concurrency = effectiveConcurrency(
+                judgeConcurrency, judgeModelClient.maxConcurrentRequests());
 
         LOGGER.log(Level.INFO,
                 "CORRELACIONES_ENTRANTES: grupoId={0}, conceptos={1}, candidatos={2}, conceptosConCandidatos={3}, concurrencia={4}",
                 new Object[]{request.grupoId(), concepts.size(),
                         request.correlacionesRag().size(),
-                        matchesByConcept.size(), judgeConcurrency});
+                        matchesByConcept.size(), concurrency});
 
+        long reviewStartedAt = System.nanoTime();
         List<ConceptReviewRunner.Outcome> outcomes =
-                new ConceptReviewRunner(judge, judgeConcurrency)
+                new ConceptReviewRunner(judge, concurrency)
                         .run(concepts, matchesByConcept, progress);
+        LOGGER.log(Level.INFO,
+                "REVISION_CONCEPTOS_COMPLETADA: grupoId={0}, conceptos={1}, concurrencia={2}, duracionMs={3}",
+                new Object[]{request.grupoId(), concepts.size(), concurrency,
+                        (System.nanoTime() - reviewStartedAt) / 1_000_000});
 
         List<CurriculumContentMerger.CurriculumConceptUpdate> updates =
                 new ArrayList<>();
