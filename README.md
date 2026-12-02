@@ -676,8 +676,15 @@ El script detiene los PID registrados, lo que escuche en los puertos y cualquier
 
 ### Mantenerlo en ejecución (servidor)
 
-Los procesos iniciados desde una sesión SSH mueren cuando la sesión se cierra o
-expira. En el servidor, registra el watchdog una vez desde PowerShell como
+Los procesos iniciados con `Start-Process` desde una sesión SSH mueren cuando la
+sesión se cierra, porque Windows destruye el job de la sesión. Por eso
+`start-ai-service.ps1` los crea mediante WMI (`Win32_Process.Create`), fuera de
+ese job: llama.cpp y AI-Service siguen corriendo aunque cierres SSH. Cada
+proceso queda envuelto en un `cmd.exe /c` que redirige su salida a los logs, y
+`stop-ai-service.ps1` cierra el árbol completo.
+
+Eso cubre el cierre de SSH. Para que además se recuperen tras una caída o un
+reinicio de Windows, registra el watchdog una vez desde PowerShell como
 administrador:
 
 ```powershell

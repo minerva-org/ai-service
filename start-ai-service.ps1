@@ -134,6 +134,33 @@ $embeddingOutLog = Join-Path $PSScriptRoot "llama-embeddings.out.log"
 $embeddingErrLog = Join-Path $PSScriptRoot "llama-embeddings.err.log"
 $aiOutLog = Join-Path $PSScriptRoot "ai-service.out.log"
 $aiErrLog = Join-Path $PSScriptRoot "ai-service.err.log"
+
+# Start-Process deja el proceso dentro del job de la sesión SSH, y Windows lo
+# destruye al cerrarla. Win32_Process.Create lo crea desde el servicio WMI, fuera
+# de ese job, así que sobrevive al cierre de la sesión. WMI no redirige la salida:
+# se hace con cmd /c.
+function Start-DetachedProcess {
+    param(
+        [string]$FilePath,
+        [string]$Arguments,
+        [string]$OutLog,
+        [string]$ErrLog
+    )
+    $commandLine = "cmd.exe /c `"`"$FilePath`" $Arguments > `"$OutLog`" 2> `"$ErrLog`"`""
+    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly `
+        -Property @{ ShowWindow = [uint16]0 }
+    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create `
+        -Arguments @{
+            CommandLine = $commandLine
+            CurrentDirectory = $PSScriptRoot
+            ProcessStartupInformation = $startup
+        }
+    if ($result.ReturnValue -ne 0) {
+        throw "No se pudo iniciar $FilePath (WMI código $($result.ReturnValue))."
+    }
+    # El PID es el de cmd.exe; stop usa taskkill /T, que cierra también al hijo.
+    return [pscustomobject]@{ Id = [int]$result.ProcessId }
+}
 $targetDirectory = Join-Path $PSScriptRoot "target"
 
 $mavenCommand = Get-Command mvn -ErrorAction SilentlyContinue
@@ -204,21 +231,15 @@ function Wait-Endpoint {
 }
 
 Write-Host "[3/5] Iniciando llama.cpp (chat y embeddings)..."
-$chat = Start-Process -FilePath $llamaServer `
-    -ArgumentList "--model `"$chatModel`" --host 127.0.0.1 --port $chatPort --jinja$chatGpuArgs" `
-    -WorkingDirectory $PSScriptRoot `
-    -RedirectStandardOutput $chatOutLog `
-    -RedirectStandardError $chatErrLog `
-    -WindowStyle Hidden `
-    -PassThru
+$chat = Start-DetachedProcess -FilePath $llamaServer `
+    -Arguments "--model `"$chatModel`" --host 127.0.0.1 --port $chatPort --jinja$chatGpuArgs" `
+    -OutLog $chatOutLog `
+    -ErrLog $chatErrLog
 
-$embedding = Start-Process -FilePath $llamaServer `
-    -ArgumentList "--model `"$embeddingModel`" --host 127.0.0.1 --port $embeddingPort --embedding --pooling cls --batch-size 1024 --ubatch-size 1024$embeddingGpuArgs" `
-    -WorkingDirectory $PSScriptRoot `
-    -RedirectStandardOutput $embeddingOutLog `
-    -RedirectStandardError $embeddingErrLog `
-    -WindowStyle Hidden `
-    -PassThru
+$embedding = Start-DetachedProcess -FilePath $llamaServer `
+    -Arguments "--model `"$embeddingModel`" --host 127.0.0.1 --port $embeddingPort --embedding --pooling cls --batch-size 1024 --ubatch-size 1024$embeddingGpuArgs" `
+    -OutLog $embeddingOutLog `
+    -ErrLog $embeddingErrLog
 
 # Se guardan los PID desde ya para que stop pueda limpiar aunque el arranque falle.
 function Save-Pids {
@@ -246,13 +267,14 @@ $javaOptions = "-XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError " +
 if ($envValues["AI_SERVICE_JAVA_OPTS"]) {
     $javaOptions = "$($envValues["AI_SERVICE_JAVA_OPTS"]) $javaOptions"
 }
-$ai = Start-Process -FilePath "java" `
-    -ArgumentList "$javaOptions -jar `"$($jar.FullName)`"" `
-    -WorkingDirectory $PSScriptRoot `
-    -RedirectStandardOutput $aiOutLog `
-    -RedirectStandardError $aiErrLog `
-    -WindowStyle Hidden `
-    -PassThru
+$javaCommand = Get-Command java -ErrorAction SilentlyContinue
+if (-not $javaCommand) {
+    throw "Java no está instalado o no está en PATH."
+}
+$ai = Start-DetachedProcess -FilePath $javaCommand.Source `
+    -Arguments "$javaOptions -jar `"$($jar.FullName)`"" `
+    -OutLog $aiOutLog `
+    -ErrLog $aiErrLog
 Save-Pids -Ai $ai
 
 Write-Host "[5/5] Verificando salud..."
