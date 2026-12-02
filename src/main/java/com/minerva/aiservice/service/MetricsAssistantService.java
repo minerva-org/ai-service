@@ -23,7 +23,7 @@ public class MetricsAssistantService {
     private static final Logger LOGGER =
             Logger.getLogger(MetricsAssistantService.class.getName());
     private static final Set<String> SCOPES =
-            Set.of("QUIZ", "GRUPO", "PLANTEL", "INSTITUCION");
+            Set.of("QUIZ", "GRUPO", "DOCENTE", "PLANTEL", "INSTITUCION");
     private static final Set<String> MESSAGE_ROLES =
             Set.of("user", "assistant");
 

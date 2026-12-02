@@ -22,6 +22,31 @@ import tools.jackson.databind.ObjectMapper;
 class MetricsAssistantServiceTest {
 
     @Test
+    void acceptsTeacherMetricsScope() {
+        AiModelClient client = mock(AiModelClient.class);
+        ObjectMapper mapper = new ObjectMapper();
+        MetricsAssistantService service =
+                new MetricsAssistantService(client, mapper);
+        var request = new MetricsAssistantRequest(
+                "DOCENTE",
+                "Métricas del docente",
+                mapper.readTree(
+                        "{\"metrics\":{\"promedioGeneral\":78},\"groups\":[]}"),
+                List.of(new MetricsAssistantRequest.Message(
+                        "user", "Interpreta mis grupos.")));
+        when(client.generateStructured(
+                anyString(), anyString(), any()))
+                .thenReturn("{\"answer\":\"Prioriza el grupo con menor aprobación.\"}");
+        when(client.model()).thenReturn("model-test");
+
+        MetricsAssistantResponse response = service.consult(request);
+
+        assertEquals(
+                "Prioriza el grupo con menor aprobación.",
+                response.answer());
+    }
+
+    @Test
     void sendsOnlyProvidedStatisticsToConfiguredProvider() {
         AiModelClient client = mock(AiModelClient.class);
         ObjectMapper mapper = new ObjectMapper();
