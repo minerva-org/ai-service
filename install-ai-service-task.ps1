@@ -17,6 +17,9 @@ if (-not $isAdmin) {
 
 if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        throw "No se pudo eliminar la tarea '$taskName'."
+    }
     Write-Host "[OK] Tarea '$taskName' eliminada."
     return
 }
@@ -32,8 +35,10 @@ $everyTwoMinutes = New-ScheduledTaskTrigger -Once -At (Get-Date) `
     -RepetitionInterval (New-TimeSpan -Minutes 2)
 
 # S4U: corre con el usuario actual sin guardar su contraseña ni requerir sesión abierta.
+# Se usa el SID del proceso: por SSH, $env:USERDOMAIN puede no corresponder a la cuenta.
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-ScheduledTaskPrincipal `
-    -UserId "$env:USERDOMAIN\$env:USERNAME" `
+    -UserId $identity.User.Value `
     -LogonType S4U `
     -RunLevel Highest
 
@@ -50,7 +55,14 @@ Register-ScheduledTask `
     -Trigger @($atStartup, $everyTwoMinutes) `
     -Principal $principal `
     -Settings $settings `
-    -Force | Out-Null
+    -Force `
+    -ErrorAction Stop | Out-Null
 
-Write-Host "[OK] Tarea '$taskName' registrada (al iniciar Windows y cada 2 minutos)."
+# Los cmdlets de ScheduledTasks no heredan $ErrorActionPreference: se confirma que exista.
+$registered = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+if (-not $registered) {
+    throw "No se pudo registrar la tarea '$taskName'."
+}
+
+Write-Host "[OK] Tarea '$taskName' registrada para $($identity.Name) (al iniciar Windows y cada 2 minutos)."
 Write-Host "Historial: logs\watchdog.log"
