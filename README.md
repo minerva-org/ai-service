@@ -575,6 +575,26 @@ CUDA0: NVIDIA GeForce RTX 2070
 
 Sin CUDA visible, no se debe configurar `LLAMA_DEVICE=CUDA0`.
 
+### Contexto y paralelismo del chat
+
+Si el juez falla con errores de contexto (el prompt excede el contexto
+disponible), define estos valores en `.env`; el script los pasa a `llama-server`
+como `--ctx-size` y `--parallel`:
+
+```properties
+LLAMA_CHAT_CTX_SIZE=16384
+LLAMA_CHAT_PARALLEL=2
+AI_JUDGE_CONCURRENCY=2
+```
+
+`LLAMA_CHAT_CTX_SIZE` es el contexto **total**: se divide entre los slots, así
+que cada llamada dispone de `CTX_SIZE / PARALLEL` tokens (8192 en el ejemplo).
+Un juicio con 5 candidatos ronda los 5 mil tokens de entrada, por lo que cada
+slot debe pasar de ese valor. `AI_JUDGE_CONCURRENCY` no debe superar
+`LLAMA_CHAT_PARALLEL`. Más contexto consume más VRAM; si ya está casi llena,
+baja el paralelismo o usa una cuantización menor. Sin estas variables,
+llama.cpp elige un contexto automático que puede quedar pequeño.
+
 ## Scripts locales
 
 Inicio rápido en Windows:

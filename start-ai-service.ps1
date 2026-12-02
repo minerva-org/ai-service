@@ -71,6 +71,18 @@ if ($llamaMainGpu -match '^\d+$') {
     throw "LLAMA_MAIN_GPU debe ser un numero entero."
 }
 
+# Contexto total del chat; se reparte entre los slots paralelos.
+foreach ($option in @(
+    @{ Name = "LLAMA_CHAT_CTX_SIZE"; Flag = "--ctx-size" },
+    @{ Name = "LLAMA_CHAT_PARALLEL"; Flag = "--parallel" })) {
+    $value = $envValues[$option.Name]
+    if ($value -match '^[1-9]\d*$') {
+        $chatGpuArgs += " $($option.Flag) $value"
+    } elseif ($value) {
+        throw "$($option.Name) debe ser un entero positivo."
+    }
+}
+
 foreach ($required in @(
     @{ Name = "LLAMA_SERVER_BINARY"; Value = $llamaServer },
     @{ Name = "LLAMA_CHAT_MODEL"; Value = $chatModel },
