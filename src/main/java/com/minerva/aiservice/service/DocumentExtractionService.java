@@ -5,6 +5,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.ArrayList;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.LinkedHashMap;
 
 import org.springframework.stereotype.Service;
@@ -23,6 +25,9 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class DocumentExtractionService {
 
+    private static final Logger LOGGER =
+            Logger.getLogger(DocumentExtractionService.class.getName());
+
     private final DocumentTextExtractor documentTextExtractor;
     private final PdfTextExtractor pdfTextExtractor;
     private final AiModelClient aiModelClient;
@@ -34,6 +39,30 @@ public class DocumentExtractionService {
     private static final int CURRICULUM_CHUNK_OVERLAP = 150;
     private static final int MIN_RETRY_CHUNK_SIZE = 300;
 
+    // Secciones de un plan de estudios que no son temario; coincidencia exacta
+    // para no descartar temas legítimos como "Evaluación del protocolo".
+    private static final java.util.Set<String> ADMINISTRATIVE_SECTIONS = java.util.Set.of(
+            "datos generales de la asignatura",
+            "presentacion",
+            "caracterizacion de la asignatura",
+            "intencion didactica",
+            "participantes en el diseno y seguimiento curricular del programa",
+            "competencias a desarrollar",
+            "competencia s a desarrollar",
+            "competencias especificas de la asignatura",
+            "competencias previas",
+            "competencias genericas",
+            "actividades de aprendizaje",
+            "actividades de aprendizaje de los temas",
+            "practica s",
+            "practicas",
+            "proyecto de asignatura",
+            "evaluacion por competencias",
+            "criterios de evaluacion",
+            "fuentes de informacion",
+            "bibliografia",
+            "referencias bibliograficas");
+
     public DocumentExtractionResponse extract(MultipartFile document) {
         return extract(document, ignored -> {});
     }
@@ -42,26 +71,46 @@ public class DocumentExtractionService {
             MultipartFile document,
             Consumer<String> progress) {
         String systemPrompt = """
-                Actúa como docente. Extrae la jerarquía curricular verificable:
-                unidad -> tema -> concepto.
+                Actúa como docente. Extrae la jerarquía curricular del TEMARIO
+                de un plan de estudios: unidad -> tema -> concepto.
+
+                Alcance (lo más importante):
+                - Extrae únicamente lo que aparece en el temario o contenido
+                  temático: la tabla o lista de temas y subtemas numerados.
+                - Ignora todo lo demás, aunque mencione temas: presentación o
+                  caracterización de la asignatura, intención didáctica,
+                  competencias (específicas, genéricas y previas), actividades de
+                  aprendizaje, prácticas, proyecto de la asignatura, evaluación,
+                  fuentes de información o bibliografía, datos generales y
+                  participantes en el diseño curricular.
+                - Un texto que solo describe o resume los temas (por ejemplo
+                  "En el tema I se busca...") no es temario.
+                - Si el fragmento no contiene temario, devuelve {"units":[]}.
+
+                Correspondencia con la jerarquía:
+                - Si el temario tiene columnas Unidad / Temas / Subtemas, son
+                  unidad, tema y concepto respectivamente.
+                - Si solo tiene Temas / Subtemas, cada tema numerado (1, 2, 3)
+                  es una unidad; sus subtemas de primer nivel (1.1, 1.2) son
+                  temas y los de segundo nivel (1.1.1) son conceptos. Si un
+                  subtema no tiene subniveles, úsalo como tema y también como su
+                  único concepto, con el mismo nombre.
 
                 Reglas:
                 - Usa solo el fragmento recibido.
-                - Conserva nombres originales y orden.
+                - Conserva los nombres originales y el orden, sin la numeración
+                  de la lista (escribe "Estructura del protocolo", no "1.1.1").
                 - No añadas conocimiento externo.
                 - Rechaza nombres placeholders: "el primero", "el segundo",
                   "el tercero", "el cuarto", "concepto 1", "tema 1" o similares.
-                - No uses portadas, bibliografía, créditos, créditos SATCA,
-                  datos administrativos, firma, fecha, objetivos generales,
-                  bibliografía ni administradores como unidades, temas o conceptos.
+                - No uses portadas, créditos, créditos SATCA, datos
+                  administrativos, firma, fecha ni objetivos generales como
+                  unidades, temas o conceptos.
                 - "Sistema de Asignación y Transferencia de Créditos Académicos"
                   no es contenido curricular; omite esa sección completa.
                 - No dupliques unidades, temas o conceptos con nombres equivalentes.
-                - Una unidad debe representar una sección curricular explícita.
-                - Un tema debe representar una sección o competencia explícita.
                 - Un concepto debe ser concreto y verificable en el fragmento.
                 - Omite ramas incompletas.
-                - Si no hay jerarquía utilizable, devuelve {"units":[]}.
                 - Devuelve exclusivamente JSON con esta forma:
                   {"units":[{"name":"Unidad","topics":[{"name":"Tema","concepts":[{"name":"Concepto"}]}]}]}
                 """;
@@ -79,6 +128,7 @@ public class DocumentExtractionService {
                     schema);
         } else {
             String text = documentTextExtractor.extract(document);
+            text = restrictToSyllabus(text, progress);
             raw = extractAcrossChunks(
                     systemPrompt,
                     text,
@@ -111,6 +161,27 @@ public class DocumentExtractionService {
             throw new AiModelClient.InvalidModelResponseException(
                     "El proveedor devolvió JSON inválido.", exception);
         }
+    }
+
+    /**
+     * Se analiza solo el temario cuando se puede ubicar; en formatos que no se
+     * reconocen se analiza todo el texto y el prompt y los filtros hacen el resto.
+     */
+    private String restrictToSyllabus(String text, Consumer<String> progress) {
+        return SyllabusSectionLocator.locate(text)
+                .map(section -> {
+                    LOGGER.log(Level.INFO,
+                            "TEMARIO_LOCALIZADO: caracteresTemario={0}, caracteresDocumento={1}",
+                            new Object[]{section.length(), text.length()});
+                    progress.accept("Temario localizado en el documento");
+                    return section;
+                })
+                .orElseGet(() -> {
+                    LOGGER.log(Level.INFO,
+                            "TEMARIO_NO_LOCALIZADO: caracteresDocumento={0}",
+                            text.length());
+                    return text;
+                });
     }
 
     private String extractAcrossChunks(
@@ -424,6 +495,9 @@ public class DocumentExtractionService {
         String key = normalized(value);
         if (key.isBlank()) return true;
         if (key.matches("(el ?)?(primero|segundo|tercero|cuarto|quinto)")) {
+            return true;
+        }
+        if (ADMINISTRATIVE_SECTIONS.contains(key)) {
             return true;
         }
         if (key.matches(".*(el primer|el segundo|el tercer|el cuarto).*")) {

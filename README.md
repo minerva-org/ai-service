@@ -816,9 +816,38 @@ ERROR
 El campo `progreso` informa:
 
 - documento validado;
+- temario localizado;
 - cantidad de fragmentos;
 - fragmento actual;
 - fusion y validacion.
+
+#### Qué se extrae
+
+Solo se extrae lo que aparece en el **temario** del plan de estudios; no la
+caracterización, intención didáctica, competencias, actividades de aprendizaje,
+prácticas, proyecto, evaluación ni fuentes de información. Se aplican tres capas:
+
+1. **Recorte previo.** `SyllabusSectionLocator` busca el encabezado del temario
+   (`Temario`, `Contenido temático`, `Temas y subtemas`, `Unidades temáticas`...,
+   como línea completa) y toma el texto hasta la siguiente sección: la numerada
+   siguiente (`6. Temario` → `7.`) o un encabezado conocido (`Actividades de
+   aprendizaje`, `Proyecto de asignatura`...). Quita encabezados y pies de
+   página repetidos. Solo ese texto llega al modelo (en el plan de ejemplo de
+   TecNM, ~1.7 mil de ~23 mil caracteres). Se registra `TEMARIO_LOCALIZADO`.
+2. **Prompt.** Limita el alcance al temario e indica cómo mapear los niveles:
+   con columnas `Unidad / Temas / Subtemas` son unidad / tema / concepto; con
+   solo `Temas / Subtemas`, cada tema numerado es una unidad, los subtemas
+   `1.1` son temas y los `1.1.1` conceptos (un subtema sin subniveles es tema y
+   concepto a la vez).
+3. **Filtro.** Al fusionar, se descartan nombres que coincidan exactamente con
+   secciones administrativas (`Actividades de aprendizaje`, `Intención
+   didáctica`...).
+
+Si el documento no tiene un encabezado de temario reconocible (otro formato u
+otra institución) se registra `TEMARIO_NO_LOCALIZADO` y se analiza todo el texto,
+con las capas 2 y 3 como única restricción. Para ampliar los formatos, agrega el
+encabezado a `HEADING` en `SyllabusSectionLocator`. Con proveedores que leen el
+PDF completo (Claude) solo aplican las capas 2 y 3.
 
 Cancelar:
 

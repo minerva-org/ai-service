@@ -162,6 +162,62 @@ class DocumentExtractionServiceTest {
         verify(ollama).generateStructured(anyString(), contains("parte 2 de 2"), anyMap());
     }
 
+    // Input: plan con caracterización, actividades y temario.
+    // Resultado esperado: al modelo solo le llega el temario.
+    @Test
+    void sendsOnlyTheTemarioSectionToTheModel() {
+        when(extractor.extract(file)).thenReturn("""
+                2. Presentación
+                Intención didáctica
+                El profesor debe fomentar actividades de indagación y búsqueda.
+                6. Temario
+                No. Temas Subtemas
+                1 Evaluación y complementación del protocolo de investigación.
+                1.1 Revisión y consolidación del diseño y contenido del protocolo
+                1.1.1 Estructura del protocolo
+                1.1.2 Las fuentes de consulta
+                7. Actividades de aprendizaje de los temas
+                Elaborar un análisis FODA para evaluar el protocolo.
+                """);
+        when(ollama.generateStructured(anyString(), anyString(), anyMap())).thenReturn("""
+                {"units":[{"name":"Evaluación y complementación del protocolo","topics":[{"name":"Revisión y consolidación","concepts":[{"name":"Estructura del protocolo"}]}]}]}
+                """);
+
+        service.extract(file);
+
+        verify(ollama).generateStructured(
+                anyString(), contains("1.1.1 Estructura del protocolo"), anyMap());
+        verify(ollama, never()).generateStructured(
+                anyString(), contains("Intención didáctica"), anyMap());
+        verify(ollama, never()).generateStructured(
+                anyString(), contains("FODA"), anyMap());
+    }
+
+    // Input: el modelo devuelve secciones administrativas junto al temario real.
+    // Resultado esperado: se descartan las administrativas y se conserva lo real.
+    @Test
+    void dropsAdministrativeSectionsReturnedByTheModel() {
+        when(ollama.generateStructured(anyString(), anyString(), anyMap())).thenReturn("""
+                {"units":[
+                  {"name":"Evaluación y complementación del protocolo","topics":[
+                    {"name":"Revisión del protocolo","concepts":[{"name":"Estructura del protocolo"}]}
+                  ]},
+                  {"name":"Actividades de aprendizaje","topics":[
+                    {"name":"Análisis FODA","concepts":[{"name":"Plan de trabajo semestral"}]}
+                  ]},
+                  {"name":"Intención didáctica","topics":[
+                    {"name":"Portafolio","concepts":[{"name":"Evidencias"}]}
+                  ]}
+                ]}
+                """);
+
+        DocumentExtractionResponse result = service.extract(file);
+
+        assertEquals(1, result.units().size());
+        assertEquals("Evaluación y complementación del protocolo",
+                result.units().get(0).name());
+    }
+
     // Input: PDF que el modelo representa con units vacío.
     // Resultado esperado: devuelve error de ausencia de jerarquía académica utilizable.
     @Test
