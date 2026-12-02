@@ -32,6 +32,7 @@ public class DocumentExtractionService {
     private static final int MAX_NATIVE_PDF_PAGES = 100;
     private static final int CURRICULUM_CHUNK_SIZE = 1500;
     private static final int CURRICULUM_CHUNK_OVERLAP = 150;
+    private static final int MIN_RETRY_CHUNK_SIZE = 300;
 
     public DocumentExtractionResponse extract(MultipartFile document) {
         return extract(document, ignored -> {});
@@ -133,15 +134,12 @@ public class DocumentExtractionService {
         for (int index = 0; index < chunks.size(); index++) {
             progress.accept("Analizando fragmento "
                     + (index + 1) + " de " + chunks.size());
-            String rawChunk = aiModelClient.generateStructured(
+            mergeUnits(units, extractChunk(
                     systemPrompt,
-                    "Contenido del documento de plan de estudio "
-                            + "(fragmento " + (index + 1) + " de " + chunks.size() + "):\n"
-                            + "<document>\n" + chunks.get(index) + "\n</document>",
-                    schema);
-            DocumentExtractionResponse extracted =
-                    parseChunk(rawChunk, index);
-            mergeUnits(units, extracted.units());
+                    chunks.get(index),
+                    "fragmento " + (index + 1) + " de " + chunks.size(),
+                    schema,
+                    index).units());
         }
         progress.accept("Fusionando fragmentos y validando la jerarquía");
 
@@ -155,6 +153,54 @@ public class DocumentExtractionService {
                     "No se pudo serializar la jerarquía curricular fusionada.",
                     exception);
         }
+    }
+
+    /**
+     * Si el modelo se queda sin tokens de salida (bucle o respuesta extensa),
+     * divide el fragmento en mitades y fusiona sus resultados.
+     */
+    private DocumentExtractionResponse extractChunk(
+            String systemPrompt,
+            String chunk,
+            String label,
+            Map<String, Object> schema,
+            int chunkIndex) {
+        try {
+            String raw = aiModelClient.generateStructured(
+                    systemPrompt,
+                    "Contenido del documento de plan de estudio (" + label + "):\n"
+                            + "<document>\n" + chunk + "\n</document>",
+                    schema);
+            return parseChunk(raw, chunkIndex);
+        } catch (AiModelClient.ModelOutputTruncatedException exception) {
+            if (chunk.length() < MIN_RETRY_CHUNK_SIZE * 2) {
+                throw exception;
+            }
+            List<String> halves = splitInHalf(chunk);
+            LinkedHashMap<String, DocumentExtractionResponse.UnitDTO> units =
+                    new LinkedHashMap<>();
+            for (int part = 0; part < halves.size(); part++) {
+                mergeUnits(units, extractChunk(
+                        systemPrompt,
+                        halves.get(part),
+                        label + ", parte " + (part + 1) + " de " + halves.size(),
+                        schema,
+                        chunkIndex).units());
+            }
+            return new DocumentExtractionResponse(List.copyOf(units.values()));
+        }
+    }
+
+    private static List<String> splitInHalf(String chunk) {
+        int middle = chunk.length() / 2;
+        int cut = chunk.lastIndexOf('\n', middle);
+        if (cut < middle / 2) {
+            cut = chunk.lastIndexOf(' ', middle);
+        }
+        if (cut < middle / 2) {
+            cut = middle;
+        }
+        return List.of(chunk.substring(0, cut).strip(), chunk.substring(cut).strip());
     }
 
     private DocumentExtractionResponse parseChunk(String raw, int chunkIndex) {

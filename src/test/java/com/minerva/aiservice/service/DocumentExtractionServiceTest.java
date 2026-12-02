@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -139,6 +140,26 @@ class DocumentExtractionServiceTest {
                 eq(DocumentExtractionSchema.schema()));
         verify(ollama, never()).generateStructured(anyString(), anyString(), anyMap());
         verify(extractor, never()).extract(file);
+    }
+
+    @Test
+    void splitsChunkWhenModelOutputIsTruncated() {
+        when(extractor.extract(file)).thenReturn(
+                "Unidad Algebra. Tema Ecuaciones. Concepto Igualdad.\n".repeat(25));
+        String valid = """
+                {"units":[{"name":"Algebra","topics":[{"name":"Ecuaciones","concepts":[{"name":"Igualdad"}]}]}]}
+                """;
+        when(ollama.generateStructured(anyString(), anyString(), anyMap()))
+                .thenThrow(new AiModelClient.ModelOutputTruncatedException(
+                        "LlamaCppChat alcanzó el límite de tokens de salida.", "{\"units\":["))
+                .thenReturn(valid, valid);
+
+        DocumentExtractionResponse result = service.extract(file);
+
+        assertEquals(1, result.units().size());
+        assertEquals(1, result.units().get(0).topics().get(0).concepts().size());
+        verify(ollama, times(3)).generateStructured(anyString(), anyString(), anyMap());
+        verify(ollama).generateStructured(anyString(), contains("parte 2 de 2"), anyMap());
     }
 
     // Input: PDF que el modelo representa con units vacío.

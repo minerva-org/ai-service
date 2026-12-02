@@ -36,7 +36,7 @@ public class LlamaCppChatClient implements AiModelClient {
             @Value("${ai.llamacpp.chat-base-url}") String baseUrl,
             @Value("${ai.llamacpp.chat-model:gemma-chat}") String model,
             @Value("${ai.llamacpp.timeout:180s}") Duration timeout,
-            @Value("${ai.llamacpp.max-output-tokens:8192}") int maxOutputTokens) {
+            @Value("${ai.llamacpp.max-output-tokens:4096}") int maxOutputTokens) {
         this.objectMapper = objectMapper;
         this.model = model;
         if (maxOutputTokens <= 0) {
@@ -123,6 +123,8 @@ public class LlamaCppChatClient implements AiModelClient {
         body.put("stream", false);
         body.put("temperature", 0.1);
         body.put("max_tokens", maxOutputTokens);
+        // Gemma 4 y otros modelos con razonamiento gastan max_tokens "pensando" antes del JSON.
+        body.put("chat_template_kwargs", Map.of("enable_thinking", false));
         if (responseFormat != null) {
             body.put("response_format", responseFormat);
         }
@@ -146,6 +148,13 @@ public class LlamaCppChatClient implements AiModelClient {
             if (firstChoice != null
                     && "length".equalsIgnoreCase(
                             firstChoice.path("finish_reason").asText())) {
+                LOGGER.log(Level.WARNING,
+                        "LLAMA_CPP_CHAT_TRUNCADO: modelo={0}, maxTokens={1}, tokensSalida={2}, respuestaChars={3}, razonamientoChars={4}",
+                        new Object[]{model,
+                                maxOutputTokens,
+                                response.path("usage").path("completion_tokens").asText("?"),
+                                content == null ? 0 : content.asText().length(),
+                                firstChoice.path("message").path("reasoning_content").asText("").length()});
                 throw new AiModelClient.ModelOutputTruncatedException(
                         "LlamaCppChat alcanzó el límite de tokens de salida.",
                         content == null ? "" : content.asText());

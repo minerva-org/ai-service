@@ -595,6 +595,16 @@ slot debe pasar de ese valor. `AI_JUDGE_CONCURRENCY` no debe superar
 baja el paralelismo o usa una cuantización menor. Sin estas variables,
 llama.cpp elige un contexto automático que puede quedar pequeño.
 
+### Límite de salida del chat
+
+`LLAMACPP_MAX_OUTPUT_TOKENS` (4096 por defecto) es un tope de seguridad, no
+una cifra que haya que subir. Un fragmento de extracción (1500 caracteres) o un
+juicio producen unos cientos de tokens; si se alcanza el tope, el modelo está
+repitiendo nodos o razonando. El AI-Service pide `enable_thinking=false` a la
+plantilla de chat y, en la extracción, divide en mitades cualquier fragmento
+cuya respuesta se trunque. El log `LLAMA_CPP_CHAT_TRUNCADO` muestra los tokens
+consumidos y si fueron de razonamiento (`razonamientoChars`).
+
 ## Scripts locales
 
 Inicio rápido en Windows:
