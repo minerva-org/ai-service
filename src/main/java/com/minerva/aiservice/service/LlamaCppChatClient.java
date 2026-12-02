@@ -76,6 +76,7 @@ public class LlamaCppChatClient implements AiModelClient {
             return response != null
                     && response.path("data").isArray();
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             throw new ProviderUnavailableException(
                     "LlamaCppChat no está disponible.",
                     exception);
@@ -170,6 +171,7 @@ public class LlamaCppChatClient implements AiModelClient {
                             (System.nanoTime() - startedAt) / 1_000_000});
             return content.asText();
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             LOGGER.log(Level.SEVERE,
                     "LLAMA_CPP_CHAT_ERROR: modelo={0}, detalle={1}",
                     new Object[]{model, exception.getMessage()});

@@ -1,11 +1,13 @@
 package com.minerva.aiservice.service;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,6 +70,7 @@ public class TaskStoreService {
             throw new InvalidTaskRequestException("Tipo de tarea no valido.");
         }
 
+        purgeExpired();
         String tareaId = UUID.randomUUID().toString();
         TaskRecord record = new TaskRecord(
                 tareaId,
@@ -83,13 +86,13 @@ public class TaskStoreService {
                 "TAREA_CREADA: tareaId={0}, tipo={1}",
                 new Object[]{tareaId, record.tipo});
 
-        Future<?> future = executor.submit(() -> {
+        Future<?> future = executor.submit(guarded(record, () -> {
             if ("QUIZ_GENERATE".equals(record.tipo)) {
                 runQuizTask(record, request.datos());
             } else {
                 runCurriculumTask(record, request.datos());
             }
-        });
+        }));
         storeFuture(tareaId, record, future);
         return new TaskDtos.CreateResponse(tareaId);
     }
@@ -99,6 +102,14 @@ public class TaskStoreService {
             throw new InvalidTaskRequestException(
                     "El documento para extraer es obligatorio.");
         }
+        MultipartFile upload;
+        try {
+            upload = InMemoryMultipartFile.copyOf(file);
+        } catch (IOException exception) {
+            throw new InvalidTaskRequestException(
+                    "No se pudo leer el documento recibido.");
+        }
+        purgeExpired();
         String tareaId = UUID.randomUUID().toString();
         TaskRecord record = new TaskRecord(
                 tareaId,
@@ -110,13 +121,13 @@ public class TaskStoreService {
                 Instant.now().plusSeconds(TTL_SECONDS),
                 null);
         tasks.put(tareaId, record);
-        Future<?> future = executor.submit(() -> {
+        Future<?> future = executor.submit(guarded(record, () -> {
             update(record.tareaId, "PROCESANDO",
                     "Extrayendo estructura curricular", null, null);
             try {
                 DocumentExtractionResponse response =
                         documentExtractionService.extract(
-                                file,
+                                upload,
                                 message -> update(
                                         record.tareaId,
                                         "PROCESANDO",
@@ -126,6 +137,9 @@ public class TaskStoreService {
                 update(record.tareaId, "COMPLETADA",
                         "Extraccion terminada", null, response);
             } catch (RuntimeException exception) {
+                if (stoppedByCancellation(record, exception)) {
+                    return;
+                }
                 LOGGER.log(Level.WARNING,
                         "DOCUMENT_EXTRACTION_ERROR: tareaId={0}, tipoError={1}, mensaje={2}",
                         new Object[]{record.tareaId,
@@ -136,7 +150,7 @@ public class TaskStoreService {
                         exception.getMessage(),
                         null);
             }
-        });
+        }));
         storeFuture(tareaId, record, future);
         return new TaskDtos.CreateResponse(tareaId);
     }
@@ -227,11 +241,54 @@ public class TaskStoreService {
         }
     }
 
+    /**
+     * Los run*Task solo atrapan RuntimeException; un Error (p. ej. StackOverflowError)
+     * dejaría la tarea en PROCESANDO para siempre.
+     */
+    private Runnable guarded(TaskRecord record, Runnable task) {
+        return () -> {
+            try {
+                task.run();
+            } catch (Throwable throwable) {
+                LOGGER.log(Level.SEVERE,
+                        "TAREA_FALLA_GRAVE: tareaId=" + record.tareaId
+                                + ", tipo=" + record.tipo,
+                        throwable);
+                update(record.tareaId, "ERROR", null,
+                        "El servicio de IA tuvo una falla interna. Intenta de nuevo.",
+                        null);
+                if (throwable instanceof VirtualMachineError fatal) {
+                    throw fatal;
+                }
+            }
+        };
+    }
+
+    /**
+     * delete() ya quitó la tarea e interrumpió su hilo; cualquier fallo que siga
+     * a esa interrupción es consecuencia de cancelar, no un error del modelo.
+     */
+    private boolean stoppedByCancellation(
+            TaskRecord record,
+            RuntimeException exception) {
+        if (!(exception instanceof CancellationException)
+                && !Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        LOGGER.log(Level.INFO,
+                "TAREA_DETENIDA: tareaId={0}, tipo={1}",
+                new Object[]{record.tareaId, record.tipo});
+        return true;
+    }
+
     /** Detalle técnico al log; al usuario, solo un mensaje comprensible. */
     private void failTask(
             TaskRecord record,
             RuntimeException exception,
             String progress) {
+        if (stoppedByCancellation(record, exception)) {
+            return;
+        }
         LOGGER.log(Level.WARNING,
                 "TAREA_ERROR: tareaId=" + record.tareaId
                         + ", tipo=" + record.tipo
@@ -436,14 +493,18 @@ public class TaskStoreService {
                         resultado == null
                                 ? record.resultado
                                 : objectMapper.valueToTree(resultado),
-                        record.expiresAt,
+                        Instant.now().plusSeconds(TTL_SECONDS),
                         record.future));
     }
 
+    /** El TTL cuenta desde la última actualización y nunca purga tareas en curso. */
     private void purgeExpired() {
         Instant now = Instant.now();
-        tasks.entrySet().removeIf(entry ->
-                entry.getValue().expiresAt.isBefore(now));
+        tasks.entrySet().removeIf(entry -> {
+            TaskRecord record = entry.getValue();
+            boolean running = record.future != null && !record.future.isDone();
+            return !running && record.expiresAt.isBefore(now);
+        });
     }
 
     private static String text(JsonNode node, String field) {

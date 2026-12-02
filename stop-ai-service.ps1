@@ -62,4 +62,8 @@ if ($stillBusy.Count -gt 0) {
 if (Test-Path $pidFile) {
     Remove-Item $pidFile -Force
 }
+# El watchdog no reinicia un servicio detenido a propósito (start borra la marca).
+if (-not $env:MINERVA_AI_RESTARTING) {
+    Set-Content -Path (Join-Path $PSScriptRoot ".ai-service-stopped") -Value (Get-Date -Format o)
+}
 Write-Host "[OK] AI-Service detenido y puertos liberados."

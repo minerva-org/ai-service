@@ -65,6 +65,7 @@ public class OllamaEmbeddingClient implements EmbeddingClient {
             }
             return response.embeddings();
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             throw new AiModelClient.ProviderUnavailableException(
                     "Ollama no está disponible para generar embeddings.",
                     exception);

@@ -75,6 +75,7 @@ public class OllamaClient implements AiModelClient {
                     && response.models() != null
                     && response.models().stream().anyMatch(model -> properties.ollama().model().equals(model.name()));
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             if (hasTimeoutCause(exception)) {
                 throw new OllamaTimeoutException(exception);
             }
@@ -128,6 +129,7 @@ public class OllamaClient implements AiModelClient {
                     .retrieve()
                     .body(OllamaChatResponse.class);
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             if (hasTimeoutCause(exception)) {
                 throw new OllamaTimeoutException(exception);
             }

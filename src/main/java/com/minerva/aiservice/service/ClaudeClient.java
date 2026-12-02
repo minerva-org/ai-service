@@ -93,6 +93,7 @@ public class ClaudeClient implements AiModelClient {
             }
             return false;
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             throw providerException(exception);
         }
     }
@@ -198,6 +199,7 @@ public class ClaudeClient implements AiModelClient {
             throw new AiModelClient.InvalidModelResponseException(
                     "Claude no devolvió un bloque de texto.");
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             throw providerException(exception);
         }
     }

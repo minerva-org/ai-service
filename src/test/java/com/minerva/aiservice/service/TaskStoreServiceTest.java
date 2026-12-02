@@ -1,23 +1,32 @@
 package com.minerva.aiservice.service;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.minerva.aiservice.dto.CurriculumGenerationRequest;
 import com.minerva.aiservice.dto.CurriculumGenerationResponse;
+import com.minerva.aiservice.dto.DocumentExtractionResponse;
 import com.minerva.aiservice.dto.QuizGenerationRequest;
 import com.minerva.aiservice.dto.QuizGenerationResponse;
 import com.minerva.aiservice.dto.TaskDtos;
@@ -382,5 +391,99 @@ class TaskStoreServiceTest {
         assertThrows(
                 TaskStoreService.TaskNotFoundException.class,
                 () -> store.get(created.tareaId()));
+    }
+
+    // Tomcat borra el temporal del multipart al responder; la tarea debe usar su propia copia.
+    @Test
+    void documentExtractionDoesNotDependOnTheRequestFileAfterResponding() throws Exception {
+        AtomicBoolean requestFinished = new AtomicBoolean(false);
+        MultipartFile requestFile = new MockMultipartFile(
+                "file", "plan.pdf", "application/pdf", new byte[]{1, 2, 3}) {
+            @Override
+            public byte[] getBytes() throws IOException {
+                if (requestFinished.get()) {
+                    throw new IOException("temporal eliminado");
+                }
+                return super.getBytes();
+            }
+        };
+        CountDownLatch release = new CountDownLatch(1);
+        when(documentExtractionService.extract(any(MultipartFile.class), any(Consumer.class)))
+                .thenAnswer(invocation -> {
+                    release.await(5, TimeUnit.SECONDS);
+                    MultipartFile received = invocation.getArgument(0);
+                    assertArrayEquals(new byte[]{1, 2, 3}, received.getBytes());
+                    return new DocumentExtractionResponse(List.of());
+                });
+
+        var created = store.createDocumentExtraction(requestFile);
+        requestFinished.set(true);
+        release.countDown();
+
+        assertEquals("COMPLETADA", awaitFinished(created.tareaId()).estado());
+    }
+
+    @Test
+    void marksTaskAsErrorWhenItThrowsAnError() throws Exception {
+        var datos = mapper.createObjectNode();
+        var arbol = datos.putObject("arbol");
+        arbol.put("tipo", "materia");
+        arbol.put("nombre", "Materia");
+        arbol.putArray("hijos");
+        datos.put("grupoId", "GRP-1");
+        datos.putArray("fuentes");
+        datos.putArray("fuentesProcesadas");
+        when(curriculumService.generate(
+                any(CurriculumGenerationRequest.class),
+                any(Consumer.class)))
+                .thenThrow(new StackOverflowError());
+
+        var created = store.create(new TaskDtos.CreateRequest(
+                "CURRICULUM_GENERATE", datos));
+
+        assertEquals("ERROR", awaitFinished(created.tareaId()).estado());
+    }
+
+    @Test
+    void cancellingARunningExtractionFreesTheServiceForTheNextTask() throws Exception {
+        MockMultipartFile upload = new MockMultipartFile(
+                "file", "plan.pdf", "application/pdf", new byte[]{1});
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        when(documentExtractionService.extract(any(MultipartFile.class), any(Consumer.class)))
+                .thenAnswer(invocation -> {
+                    running.countDown();
+                    try {
+                        Thread.sleep(30_000);
+                    } catch (InterruptedException exception) {
+                        interrupted.countDown();
+                        Thread.currentThread().interrupt();
+                        throw new CancellationException("Tarea cancelada.");
+                    }
+                    return new DocumentExtractionResponse(List.of());
+                })
+                .thenReturn(new DocumentExtractionResponse(List.of()));
+
+        var first = store.createDocumentExtraction(upload);
+        assertTrue(running.await(5, TimeUnit.SECONDS));
+        store.delete(first.tareaId());
+
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+        assertThrows(TaskStoreService.TaskNotFoundException.class,
+                () -> store.get(first.tareaId()));
+        var second = store.createDocumentExtraction(upload);
+        assertEquals("COMPLETADA", awaitFinished(second.tareaId()).estado());
+    }
+
+    private TaskDtos.StatusResponse awaitFinished(String tareaId) throws InterruptedException {
+        TaskDtos.StatusResponse status = null;
+        for (int i = 0; i < 200; i++) {
+            status = store.get(tareaId);
+            if ("COMPLETADA".equals(status.estado()) || "ERROR".equals(status.estado())) {
+                return status;
+            }
+            TimeUnit.MILLISECONDS.sleep(25);
+        }
+        return status;
     }
 }

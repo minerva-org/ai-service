@@ -453,6 +453,7 @@ El juez recibe el concepto y hasta 5 candidatos y responde con un JSON:
 | `JUICIO_CORRECCION` / `JUICIO_DESCARTADO` | por qué se pidió corrección o se descartó |
 | `MODELO_REINTENTO` | reintentos por fallos temporales |
 | `CONCEPTO_FALLIDO` / `TAREA_ERROR` | detalle técnico y traza |
+| `TAREA_CANCELADA` / `TAREA_DETENIDA` | se pidió cancelar / el hilo de la tarea ya se detuvo |
 | `ALIMENTACION_CONCEPTOS` | totales: revisados, relevantes, fallidos y contenidos |
 
 ## Embeddings
@@ -636,15 +637,13 @@ Desde PowerShell:
 
 El script:
 
-1. carga `.env`;
+1. carga `.env` (y rechaza arrancar si ya hay otro arranque en curso);
 2. valida rutas de llama.cpp y GGUF;
-3. inicia chat en `9931`;
-4. inicia embeddings en `9932`;
-5. espera a que ambos respondan;
-6. construye el JAR;
-7. inicia AI-Service en `8000`;
-8. verifica salud de chat, embeddings y AI-Service;
-9. guarda PID locales para detenerlos despues.
+3. ejecuta `stop-ai-service.ps1` (clean stop) y archiva los logs anteriores en `logs\<fecha>\`;
+4. compila con `mvn clean package` (se omite con `-SkipBuild`);
+5. inicia chat en `9931` y embeddings en `9932`, y espera a que respondan;
+6. inicia AI-Service en `8000` y verifica su salud;
+7. guarda PID locales para detenerlos despues.
 
 Los procesos quedan ocultos y los registros se guardan en:
 
@@ -657,17 +656,40 @@ ai-service.out.log
 ai-service.err.log
 ```
 
+Se conservan los últimos 20 arranques en `logs\`. Si la JVM se queda sin
+memoria termina de inmediato y deja `logs\*.hprof`; si se cae por otra falla
+nativa deja `logs\hs_err_pid*.log`. Para limitar o ampliar la memoria usa
+`AI_SERVICE_JAVA_OPTS=-Xmx2g` en `.env`.
+
 ### Detener
 
 ```cmd
 stop-ai-service.cmd
 ```
 
-El script puede detener por PID registrado o por los puertos:
+El script detiene los PID registrados, lo que escuche en los puertos y cualquier
+`java.exe` que use un JAR de `target\`, y espera a que los puertos se liberen:
 
 - `9931`: chat
 - `9932`: embeddings
 - `8000`: AI-Service
+
+### Mantenerlo en ejecución (servidor)
+
+Los procesos iniciados desde una sesión SSH mueren cuando la sesión se cierra o
+expira. En el servidor, registra el watchdog una vez desde PowerShell como
+administrador:
+
+```powershell
+.\install-ai-service-task.ps1
+```
+
+La tarea `Minerva AI-Service watchdog` corre al iniciar Windows y cada 2
+minutos, sin sesión abierta. Revisa la salud de chat, embeddings y AI-Service;
+si nada responde, o si algo falla dos revisiones seguidas, reinicia todo con
+`start-ai-service.ps1 -SkipBuild`. El historial queda en `logs\watchdog.log`.
+Tras `stop-ai-service.ps1` el watchdog no reinicia nada hasta el siguiente
+`start-ai-service.ps1`. Para quitarlo: `.\install-ai-service-task.ps1 -Uninstall`.
 
 ## Configuracion
 
@@ -797,6 +819,11 @@ Cancelar:
 DELETE /v1/tareas/{tareaId}
 X-AI-Service-Key: <clave>
 ```
+
+Cancelar quita la tarea e interrumpe su hilo: la llamada en curso a llama.cpp
+se corta (llama.cpp deja de generar al cerrarse la conexión), no se reintenta y
+el servicio queda libre para la siguiente tarea. Se registra `TAREA_CANCELADA`
+y, cuando el hilo termina, `TAREA_DETENIDA`.
 
 ### Alimentación de conceptos del grupo
 

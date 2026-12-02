@@ -132,6 +132,7 @@ public class DocumentExtractionService {
         LinkedHashMap<String, DocumentExtractionResponse.UnitDTO> units =
                 new LinkedHashMap<>();
         for (int index = 0; index < chunks.size(); index++) {
+            TaskCancellation.throwIfCancelled();
             progress.accept("Analizando fragmento "
                     + (index + 1) + " de " + chunks.size());
             mergeUnits(units, extractChunk(

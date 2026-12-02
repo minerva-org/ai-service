@@ -1,5 +1,31 @@
+param(
+    # El watchdog reinicia con el JAR ya compilado.
+    [switch]$SkipBuild
+)
+
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+# Evita que el watchdog y un arranque manual se ejecuten a la vez. El candado
+# caduca a los 15 minutos por si un arranque se interrumpió con Ctrl+C.
+$startLock = Join-Path $PSScriptRoot ".ai-service-start.lock"
+if (Test-Path $startLock) {
+    $lockItem = Get-Item $startLock
+    $lockPid = [int](Get-Content $startLock -Raw)
+    if ($lockItem.LastWriteTime -gt (Get-Date).AddMinutes(-15) -and
+            $lockPid -ne $PID -and
+            (Get-Process -Id $lockPid -ErrorAction SilentlyContinue)) {
+        throw "Ya hay un arranque de AI-Service en curso (PID $lockPid)."
+    }
+}
+Set-Content -Path $startLock -Value $PID
+trap {
+    # trap aplica a todo el script: solo libera el candado si es de este proceso.
+    if ((Test-Path $startLock) -and ((Get-Content $startLock -Raw).Trim() -eq "$PID")) {
+        Remove-Item $startLock -Force -ErrorAction SilentlyContinue
+    }
+    break
+}
 
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
@@ -117,13 +143,36 @@ if (-not $mavenCommand) {
 
 # Clean stop: libera los puertos y los JAR antes de reconstruir o arrancar.
 Write-Host "[1/5] Deteniendo instancias anteriores..."
+$env:MINERVA_AI_RESTARTING = "1"
 & (Join-Path $PSScriptRoot "stop-ai-service.ps1")
+Remove-Item Env:\MINERVA_AI_RESTARTING
+Remove-Item (Join-Path $PSScriptRoot ".ai-service-stopped") -Force -ErrorAction SilentlyContinue
 
-# Clean build: sin JAR ni clases anteriores en target/.
-Write-Host "[2/5] Compilando AI-Service desde cero..."
-& $mavenCommand.Source -f (Join-Path $PSScriptRoot "pom.xml") -DskipTests clean package
-if ($LASTEXITCODE -ne 0) {
-    throw "No se pudo compilar AI-Service."
+# Conserva los logs del proceso anterior: suelen explicar por qué se cayó.
+$logsDirectory = Join-Path $PSScriptRoot "logs"
+$previousLogs = @(Get-ChildItem $PSScriptRoot -File |
+    Where-Object { $_.Name -like "*.log" -and $_.Length -gt 0 })
+if ($previousLogs.Count -gt 0) {
+    $archive = Join-Path $logsDirectory (Get-Date -Format "yyyyMMdd-HHmmss")
+    New-Item -ItemType Directory -Path $archive -Force | Out-Null
+    $previousLogs | Move-Item -Destination $archive -Force
+    Get-ChildItem $logsDirectory -Directory |
+        Where-Object { $_.Name -match '^\d{8}-\d{6}$' } |
+        Sort-Object Name -Descending |
+        Select-Object -Skip 20 |
+        Remove-Item -Recurse -Force
+}
+New-Item -ItemType Directory -Path $logsDirectory -Force | Out-Null
+
+if ($SkipBuild -and (Test-Path $targetDirectory)) {
+    Write-Host "[2/5] Usando el JAR ya compilado (-SkipBuild)."
+} else {
+    # Clean build: sin JAR ni clases anteriores en target/.
+    Write-Host "[2/5] Compilando AI-Service desde cero..."
+    & $mavenCommand.Source -f (Join-Path $PSScriptRoot "pom.xml") -DskipTests clean package
+    if ($LASTEXITCODE -ne 0) {
+        throw "No se pudo compilar AI-Service."
+    }
 }
 
 $jarFiles = @(Get-ChildItem $targetDirectory -Filter "*.jar" |
@@ -190,8 +239,15 @@ Wait-Endpoint `
     -Url "http://127.0.0.1:${embeddingPort}/health"
 
 Write-Host "[4/5] Iniciando AI-Service..."
+# Si la JVM se queda sin memoria, termina (para que el watchdog la reinicie)
+# y deja el volcado y el informe de la caída en logs\.
+$javaOptions = "-XX:+ExitOnOutOfMemoryError -XX:+HeapDumpOnOutOfMemoryError " +
+    "-XX:HeapDumpPath=`"$logsDirectory`" -XX:ErrorFile=`"$logsDirectory\hs_err_pid%p.log`""
+if ($envValues["AI_SERVICE_JAVA_OPTS"]) {
+    $javaOptions = "$($envValues["AI_SERVICE_JAVA_OPTS"]) $javaOptions"
+}
 $ai = Start-Process -FilePath "java" `
-    -ArgumentList "-jar `"$($jar.FullName)`"" `
+    -ArgumentList "$javaOptions -jar `"$($jar.FullName)`"" `
     -WorkingDirectory $PSScriptRoot `
     -RedirectStandardOutput $aiOutLog `
     -RedirectStandardError $aiErrLog `
@@ -205,3 +261,4 @@ Wait-Endpoint `
     -Url "http://127.0.0.1:8000/health"
 Write-Host "[OK] AI-Service iniciado con $($jar.Name)."
 Write-Host "Revisa ai-service.out.log (AI_SERVICE_JUDGE) para confirmar el juez activo."
+Remove-Item $startLock -Force -ErrorAction SilentlyContinue

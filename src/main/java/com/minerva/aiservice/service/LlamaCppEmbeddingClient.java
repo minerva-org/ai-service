@@ -89,6 +89,7 @@ public class LlamaCppEmbeddingClient implements EmbeddingClient {
                             (System.nanoTime() - startedAt) / 1_000_000});
             return List.copyOf(embeddings);
         } catch (RestClientException exception) {
+            TaskCancellation.throwIfCancelled();
             LOGGER.log(Level.SEVERE,
                     "LLAMA_CPP_EMBEDDINGS_ERROR: modelo={0}, detalle={1}",
                     new Object[]{model, exception.getMessage()});

@@ -7,3 +7,8 @@ target/
 *.iml
 *.log
 .ai-service-pids.json
+.ai-service-start.lock
+.ai-service-stopped
+.ai-service-watch-failures
+logs/
+*.hprof
