@@ -66,7 +66,7 @@ final class CurriculumSourceIndex {
                     "INDICE_FUENTE: candidatos={0}, relevantes=0, textoDescartadoPorLargo, caracteresTexto={1}, palabrasClave={2}",
                     new Object[]{candidates.size(), text.length(), keywords.size()});
             LOGGER.log(Level.WARNING,
-                    "INDICE_FUENTE: sin coincidencias con el arbol curricular");
+                    "INDICE_FUENTE: sin coincidencias con la estructura de la materia");
             return "";
         }
 

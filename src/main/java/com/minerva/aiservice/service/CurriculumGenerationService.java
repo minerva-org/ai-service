@@ -86,13 +86,13 @@ public class CurriculumGenerationService {
                 || request.arbol() == null
                 || !request.arbol().isObject()) {
             throw new InvalidCurriculumTreeException(
-                    "El arbol curricular temporal no es valido.");
+                    "la estructura de la materia temporal no es valido.");
         }
         List<String> treeErrors =
                 CurriculumGenerationSchema.validateTree(request.arbol());
         if (!treeErrors.isEmpty()) {
             throw new InvalidCurriculumTreeException(
-                    "El arbol curricular temporal no cumple el contrato.",
+                    "la estructura de la materia temporal no cumple el contrato.",
                     treeErrors);
         }
 
