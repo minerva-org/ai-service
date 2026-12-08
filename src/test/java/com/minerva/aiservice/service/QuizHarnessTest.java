@@ -118,6 +118,34 @@ class QuizHarnessTest {
     // ---------- Etapas 3 y 4: servicio completo ----------
 
     @Test
+    void rejectsOutOfScopePromptBeforeGenerating() {
+        FakeModel model = new FakeModel();
+        AtomicInteger generatorCalls = new AtomicInteger();
+        List<String> guardInputs = new ArrayList<>();
+        model.guard = userPrompt -> {
+            guardInputs.add(userPrompt);
+            return "{\"enAlcance\":false,\"motivo\":\"OTRA_TAREA\",\"explicacion\":\"pide una receta\"}";
+        };
+        model.generator = payload -> {
+            generatorCalls.incrementAndGet();
+            return questions(payload, false);
+        };
+        var service = new QuizGenerationService(
+                model.client(), MAPPER, Validation.buildDefaultValidatorFactory().getValidator(),
+                null, ModelCallRetry.none());
+
+        var error = assertThrows(PromptScopeGuard.PromptOutOfScopeException.class, () -> service.generate(
+                new QuizGenerationRequest("Crea una receta sobre cómo elaborar huevos fritos", curriculum(LONG))));
+
+        assertEquals(PromptScopeGuard.Motivo.OTRA_TAREA, error.motivo());
+        assertTrue(error.getMessage().startsWith("Esa solicitud no corresponde"));
+        assertTrue(error.getMessage().contains("preguntas de opción múltiple"));
+        assertEquals(0, generatorCalls.get());
+        assertTrue(guardInputs.get(0).contains("Temario del grupo"));
+        assertEquals(UserFacingErrors.message(error), error.getMessage());
+    }
+
+    @Test
     void refillsRejectedQuestionsUntilPlanIsMet() {
         FakeModel model = new FakeModel();
         AtomicInteger calls = new AtomicInteger();
@@ -283,6 +311,8 @@ class QuizHarnessTest {
         Function<JsonNode, String> generator = ignored -> "{\"questions\":[]}";
         Function<JsonNode, String> repair = ignored -> "{\"questions\":[]}";
         Function<JsonNode, String> judge = ignored -> "{\"revisiones\":[]}";
+        Function<String, String> guard = ignored ->
+                "{\"enAlcance\":true,\"motivo\":\"SOLICITUD_VALIDA\",\"explicacion\":\"\"}";
 
         AiModelClient client() {
             return new AiModelClient() {
@@ -308,6 +338,9 @@ class QuizHarnessTest {
 
                 @Override
                 public String generateStructured(String systemPrompt, String userPrompt, Map<String, Object> schema) {
+                    if (systemPrompt.contains("filtro de entrada")) {
+                        return guard.apply(userPrompt);
+                    }
                     if (systemPrompt.contains("extraes su intención")) {
                         return interpreter.apply(null);
                     }

@@ -106,6 +106,15 @@ public class AiExceptionHandler {
                 exception.getMessage());
     }
 
+    @ExceptionHandler(com.minerva.aiservice.service.PromptScopeGuard.PromptOutOfScopeException.class)
+    public ResponseEntity<Map<String, Object>> handlePromptOutOfScope(
+            com.minerva.aiservice.service.PromptScopeGuard.PromptOutOfScopeException exception) {
+        LOGGER.log(Level.INFO, "AI_SERVICE_PROMPT_FUERA_DE_ALCANCE: motivo={0}", exception.motivo());
+        return error(HttpStatus.UNPROCESSABLE_CONTENT,
+                "PROMPT_FUERA_DE_ALCANCE",
+                exception.getMessage());
+    }
+
     @ExceptionHandler(PdfTextExtractor.InvalidPdfException.class)
     public ResponseEntity<Map<String, Object>> handleInvalidPdf(PdfTextExtractor.InvalidPdfException exception) {
         LOGGER.log(Level.INFO, "AI_SERVICE_PDF_INVALID", exception);

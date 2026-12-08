@@ -68,8 +68,9 @@ class MetricsAssistantServiceTest {
         MetricsAssistantResponse response = service.consult(request);
 
         ArgumentCaptor<String> userPrompt = ArgumentCaptor.forClass(String.class);
+        // La primera llamada es el filtro de alcance; la principal es la de "Eres Minerva".
         verify(client).generateStructured(
-                anyString(), userPrompt.capture(), any());
+                org.mockito.ArgumentMatchers.contains("Eres Minerva"), userPrompt.capture(), any());
         assertTrue(userPrompt.getValue().contains("\"promedioGeneral\":74.5"));
         assertTrue(userPrompt.getValue().contains("\"incidenciasFoco\":3"));
         assertEquals("Hay oportunidad de reforzamiento.", response.answer());

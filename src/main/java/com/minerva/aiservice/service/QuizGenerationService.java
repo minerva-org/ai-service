@@ -45,6 +45,7 @@ public class QuizGenerationService {
     private final QuizRequestInterpreter interpreter;
     private final QuizIterativeGenerator generator;
     private final QuizSpecificationReviewer reviewer;
+    private final PromptScopeGuard scopeGuard;
 
     /** Sin juez: solo reglas deterministas en la etapa 4. */
     public QuizGenerationService(
@@ -73,6 +74,7 @@ public class QuizGenerationService {
             AiModelClient judge,
             ModelCallRetry retry) {
         QuizQuestionValidator questionValidator = new QuizQuestionValidator(validator);
+        this.scopeGuard = new PromptScopeGuard(aiModelClient, objectMapper, retry);
         this.interpreter = new QuizRequestInterpreter(aiModelClient, objectMapper, retry);
         this.generator = new QuizIterativeGenerator(
                 aiModelClient, objectMapper, retry, questionValidator);
@@ -90,6 +92,10 @@ public class QuizGenerationService {
         List<String> warnings = new ArrayList<>();
         ProgressSink sink = (etapa, mensaje, actual, total) ->
                 progress.accept(new QuizProgress(etapa, mensaje, actual, total, warnings));
+
+        // 0. Protección: la solicitud debe ser sobre preguntas del currículo.
+        sink.report(Etapa.INTERPRETANDO, "Validando la solicitud", null, null);
+        scopeGuard.exigir(PromptScopeGuard.Dominio.QUIZ, request.prompt(), temario(request.concepts()));
 
         // 1. Interpretación.
         sink.report(Etapa.INTERPRETANDO, "Interpretando la solicitud", null, null);
@@ -175,5 +181,22 @@ public class QuizGenerationService {
         public InsufficientQuizContentException(String message) {
             super(message);
         }
+    }
+
+    /** Temario compacto (unidad › tema: subtemas) para que el guardia juzgue la relación del tema. */
+    static String temario(List<ConceptInput> concepts) {
+        Map<String, List<String>> byTopic = new LinkedHashMap<>();
+        for (ConceptInput concept : concepts) {
+            String unidad = concept.unidadNumero() != null
+                    ? "Unidad " + concept.unidadNumero() + (concept.unidadNombre() == null ? "" : " " + concept.unidadNombre())
+                    : (concept.unidadNombre() == null ? "" : concept.unidadNombre());
+            String tema = concept.temaNombre() == null ? "" : concept.temaNombre();
+            String key = (unidad + " › " + tema).replaceAll("^ › | › $", "").trim();
+            byTopic.computeIfAbsent(key, ignored -> new ArrayList<>()).add(concept.name());
+        }
+        StringBuilder builder = new StringBuilder("Temario del grupo:\n");
+        byTopic.forEach((key, names) -> builder.append("- ").append(key.isBlank() ? "General" : key)
+                .append(": ").append(String.join(", ", names)).append('\n'));
+        return builder.toString();
     }
 }

@@ -12,12 +12,10 @@ import org.springframework.stereotype.Service;
 import com.minerva.aiservice.dto.MetricsAssistantRequest;
 import com.minerva.aiservice.dto.MetricsAssistantResponse;
 
-import lombok.RequiredArgsConstructor;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
-@RequiredArgsConstructor
 public class MetricsAssistantService {
 
     private static final Logger LOGGER =
@@ -29,6 +27,13 @@ public class MetricsAssistantService {
 
     private final AiModelClient aiModelClient;
     private final ObjectMapper objectMapper;
+    private final PromptScopeGuard scopeGuard;
+
+    public MetricsAssistantService(AiModelClient aiModelClient, ObjectMapper objectMapper) {
+        this.aiModelClient = aiModelClient;
+        this.objectMapper = objectMapper;
+        this.scopeGuard = new PromptScopeGuard(aiModelClient, objectMapper);
+    }
 
     public MetricsAssistantResponse consult(MetricsAssistantRequest request) {
         String scope = request.scope().toUpperCase(Locale.ROOT);
@@ -47,6 +52,14 @@ public class MetricsAssistantService {
                 .noneMatch(message -> "user".equals(message.role()))) {
             throw new IllegalArgumentException(
                     "La conversación debe contener una solicitud del usuario.");
+        }
+
+        PromptScopeGuard.Veredicto veredicto = scopeGuard.evaluar(
+                PromptScopeGuard.Dominio.METRICAS,
+                lastUserMessage(request),
+                guardContext(scope, request));
+        if (!veredicto.permitido()) {
+            return new MetricsAssistantResponse(veredicto.mensaje(), aiModelClient.model());
         }
 
         String systemPrompt = """
@@ -101,6 +114,38 @@ public class MetricsAssistantService {
             throw new AiModelClient.InvalidModelResponseException(
                     "Minerva devolvió JSON inválido.", exception);
         }
+    }
+
+    private static String lastUserMessage(MetricsAssistantRequest request) {
+        List<MetricsAssistantRequest.Message> messages = request.messages();
+        for (int index = messages.size() - 1; index >= 0; index--) {
+            if ("user".equals(messages.get(index).role())) {
+                return messages.get(index).content();
+            }
+        }
+        return "";
+    }
+
+    /** Nivel, entidad, datos disponibles y los turnos previos, para juzgar seguimientos breves. */
+    private static String guardContext(String scope, MetricsAssistantRequest request) {
+        StringBuilder builder = new StringBuilder("Nivel: ").append(scope);
+        if (request.entityName() != null && !request.entityName().isBlank()) {
+            builder.append(" · ").append(request.entityName());
+        }
+        List<String> keys = new java.util.ArrayList<>();
+        request.statistics().propertyNames().forEach(keys::add);
+        builder.append("\nDatos disponibles: ").append(String.join(", ", keys));
+        List<MetricsAssistantRequest.Message> messages = request.messages();
+        int from = Math.max(0, messages.size() - 5);
+        if (messages.size() > 1) {
+            builder.append("\nConversación previa:");
+            for (MetricsAssistantRequest.Message message : messages.subList(from, messages.size() - 1)) {
+                String content = message.content();
+                builder.append('\n').append(message.role()).append(": ")
+                        .append(content.length() > 300 ? content.substring(0, 300) + "…" : content);
+            }
+        }
+        return builder.toString();
     }
 
     private String toJson(Object value) {

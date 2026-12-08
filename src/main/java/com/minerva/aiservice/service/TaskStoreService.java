@@ -296,6 +296,23 @@ public class TaskStoreService {
         if (stoppedByCancellation(record, exception)) {
             return;
         }
+        if (exception instanceof PromptScopeGuard.PromptOutOfScopeException outOfScope) {
+            // Caso esperado, no una falla: la etapa FUERA_DE_ALCANCE permite al cliente
+            // mostrarlo como orientación en lugar de error.
+            LOGGER.log(Level.INFO, "TAREA_PROMPT_FUERA_DE_ALCANCE: tareaId={0}, tipo={1}, motivo={2}",
+                    new Object[]{record.tareaId, record.tipo, outOfScope.motivo()});
+            tasks.computeIfPresent(record.tareaId, (id, current) -> new TaskRecord(
+                    current.tareaId,
+                    current.tipo,
+                    "ERROR",
+                    progress,
+                    outOfScope.getMessage(),
+                    current.resultado,
+                    Instant.now().plusSeconds(TTL_SECONDS),
+                    current.future,
+                    new TaskDtos.Avance("FUERA_DE_ALCANCE", null, null, List.of())));
+            return;
+        }
         LOGGER.log(Level.WARNING,
                 "TAREA_ERROR: tareaId=" + record.tareaId
                         + ", tipo=" + record.tipo

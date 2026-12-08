@@ -9,17 +9,30 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import jakarta.validation.Validator;
-import lombok.RequiredArgsConstructor;
 
 @Service
-@RequiredArgsConstructor
 public class StatisticsInterpretationService {
 
     private final AiModelClient aiModelClient;
     private final ObjectMapper objectMapper;
     private final Validator validator;
+    private final PromptScopeGuard scopeGuard;
+
+    public StatisticsInterpretationService(
+            AiModelClient aiModelClient, ObjectMapper objectMapper, Validator validator) {
+        this.aiModelClient = aiModelClient;
+        this.objectMapper = objectMapper;
+        this.validator = validator;
+        this.scopeGuard = new PromptScopeGuard(aiModelClient, objectMapper);
+    }
 
     public StatisticsInterpretationResponse interpret(StatisticsInterpretationRequest request) {
+        PromptScopeGuard.Veredicto veredicto = scopeGuard.evaluar(
+                PromptScopeGuard.Dominio.ESTADISTICAS, request.prompt(), "");
+        if (!veredicto.permitido()) {
+            return new StatisticsInterpretationResponse(veredicto.mensaje(), false);
+        }
+
         String systemPrompt = """
                 Interpreta el análisis ya calculado y autorizado por Minerva para responder la pregunta.
                 Usa únicamente los valores proporcionados; no inventes cifras, no recalcules métricas

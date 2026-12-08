@@ -25,7 +25,8 @@ final class UserFacingErrors {
         if (exception instanceof CancellationException) {
             return CANCELLED;
         }
-        if (exception instanceof QuizGenerationService.InsufficientQuizContentException) {
+        if (exception instanceof QuizGenerationService.InsufficientQuizContentException
+                || exception instanceof PromptScopeGuard.PromptOutOfScopeException) {
             return exception.getMessage();
         }
         if (exception instanceof AiModelClient.ProviderTimeoutException) {
