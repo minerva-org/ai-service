@@ -189,10 +189,17 @@ public class TaskStoreService {
                     new Object[]{record.tareaId,
                             request.concepts().size(),
                             request.prompt().length()});
-            update(record.tareaId, "PROCESANDO",
-                    "Generando preguntas y distractores", null, null);
             QuizGenerationResponse response =
-                    quizGenerationService.generate(request);
+                    quizGenerationService.generate(
+                            request,
+                            progress -> updateWithAvance(
+                                    record.tareaId,
+                                    progress.mensaje(),
+                                    new TaskDtos.Avance(
+                                            progress.etapa().name(),
+                                            progress.actual(),
+                                            progress.total(),
+                                            progress.advertencias())));
             LOGGER.log(Level.INFO,
                     "QUIZ_TAREA_COMPLETADA: tareaId={0}, preguntas={1}",
                     new Object[]{record.tareaId,
@@ -313,8 +320,9 @@ public class TaskStoreService {
 
         List<QuizGenerationRequest.ConceptInput> concepts =
                 new ArrayList<>();
-        collectEligibleQuizConcepts(arbol, concepts);
-        if (concepts.isEmpty()) {
+        collectQuizConcepts(arbol, NodeKind.INFER, QuizNodeContext.ROOT, 1, concepts);
+        if (concepts.stream().noneMatch(
+                QuizGenerationRequest.ConceptInput::hasContent)) {
             throw new InvalidTaskRequestException(
                     "No hay conceptos con contenido relacionado.");
         }
@@ -332,56 +340,127 @@ public class TaskStoreService {
         return new QuizGenerationRequest(prompt, concepts, context);
     }
 
-    private void collectEligibleQuizConcepts(
+    private enum NodeKind { INFER, UNIDAD, TEMA, CONCEPTO }
+
+    /** Unidad y tema en los que está el nodo que se recorre. */
+    private record QuizNodeContext(
+            String unidadId,
+            String unidadNombre,
+            Integer unidadNumero,
+            String temaId,
+            String temaNombre,
+            Integer temaNumero) {
+        static final QuizNodeContext ROOT =
+                new QuizNodeContext("", "", null, "", "", null);
+    }
+
+    /**
+     * Recorre el árbol conservando unidad y tema de cada concepto. Acepta la
+     * forma del catálogo (unidades/temas/conceptos) y la de nodos con "tipo"
+     * e "hijos". El número viene en "numero" u "orden"; si falta, se usa la
+     * posición entre sus hermanos.
+     */
+    private void collectQuizConcepts(
             JsonNode node,
+            NodeKind declared,
+            QuizNodeContext context,
+            int position,
             List<QuizGenerationRequest.ConceptInput> concepts) {
         if (node == null || !node.isObject()) {
             return;
         }
-        boolean isConcept = "concepto".equalsIgnoreCase(text(node, "tipo"))
-                || (node.has("contenidos") && node.get("contenidos").isArray());
-        if (isConcept) {
-            String id = text(node, "id");
-            String name = text(node, "nombre");
-            JsonNode contenido = node.get("contenido");
-            if (contenido == null) {
-                contenido = node.get("contenidos");
-            }
-            if (!id.isBlank() && !name.isBlank()
-                    && contenido != null && contenido.isArray()
-                    && !contenido.isEmpty()) {
-                List<QuizGenerationRequest.ContentInput> content =
-                        new ArrayList<>();
-                for (JsonNode item : contenido) {
-                    String description = text(item, "descripcion");
-                    if (!description.isBlank()) {
-                        content.add(new QuizGenerationRequest.ContentInput(
-                                description));
-                    }
+        NodeKind kind = declared == NodeKind.INFER ? inferKind(node) : declared;
+        QuizNodeContext childContext = context;
+        if (kind == NodeKind.UNIDAD) {
+            childContext = new QuizNodeContext(
+                    text(node, "id"), text(node, "nombre"),
+                    number(node, position), "", "", null);
+        } else if (kind == NodeKind.TEMA) {
+            childContext = new QuizNodeContext(
+                    context.unidadId(), context.unidadNombre(),
+                    context.unidadNumero(),
+                    text(node, "id"), text(node, "nombre"),
+                    number(node, position));
+        } else if (kind == NodeKind.CONCEPTO) {
+            addQuizConcept(node, context, concepts);
+        }
+        collectQuizChildren(node.get("hijos"), NodeKind.INFER, childContext, concepts);
+        collectQuizChildren(node.get("unidades"), NodeKind.UNIDAD, childContext, concepts);
+        collectQuizChildren(node.get("temas"), NodeKind.TEMA, childContext, concepts);
+        collectQuizChildren(node.get("conceptos"), NodeKind.CONCEPTO, childContext, concepts);
+    }
+
+    private static NodeKind inferKind(JsonNode node) {
+        String tipo = text(node, "tipo").toLowerCase(Locale.ROOT);
+        if ("unidad".equals(tipo)) {
+            return NodeKind.UNIDAD;
+        }
+        if ("tema".equals(tipo)) {
+            return NodeKind.TEMA;
+        }
+        if ("concepto".equals(tipo) || "subtema".equals(tipo)
+                || (node.has("contenidos") && node.get("contenidos").isArray())) {
+            return NodeKind.CONCEPTO;
+        }
+        return NodeKind.INFER;
+    }
+
+    private static void addQuizConcept(
+            JsonNode node,
+            QuizNodeContext context,
+            List<QuizGenerationRequest.ConceptInput> concepts) {
+        String id = text(node, "id");
+        String name = text(node, "nombre");
+        if (id.isBlank() || name.isBlank()) {
+            return;
+        }
+        JsonNode contenido = node.get("contenido");
+        if (contenido == null) {
+            contenido = node.get("contenidos");
+        }
+        List<QuizGenerationRequest.ContentInput> content = new ArrayList<>();
+        if (contenido != null && contenido.isArray()) {
+            for (JsonNode item : contenido) {
+                String description = text(item, "descripcion");
+                if (!description.isBlank()) {
+                    content.add(new QuizGenerationRequest.ContentInput(description));
                 }
-                if (content.isEmpty()) {
-                    return;
-                }
-                concepts.add(
-                        new QuizGenerationRequest.ConceptInput(
-                                id, name, content));
             }
         }
-        collectQuizChildren(node.get("hijos"), concepts);
-        collectQuizChildren(node.get("unidades"), concepts);
-        collectQuizChildren(node.get("temas"), concepts);
-        collectQuizChildren(node.get("conceptos"), concepts);
+        concepts.add(new QuizGenerationRequest.ConceptInput(
+                id, name, content,
+                context.temaId(), context.temaNombre(), context.temaNumero(),
+                context.unidadId(), context.unidadNombre(), context.unidadNumero()));
     }
 
     private void collectQuizChildren(
             JsonNode children,
+            NodeKind kind,
+            QuizNodeContext context,
             List<QuizGenerationRequest.ConceptInput> concepts) {
         if (children == null || !children.isArray()) {
             return;
         }
+        int position = 0;
         for (JsonNode child : children) {
-            collectEligibleQuizConcepts(child, concepts);
+            if (child != null && child.isObject()
+                    && child.has("activo") && child.get("activo").isBoolean()
+                    && !child.get("activo").asBoolean()) {
+                continue;
+            }
+            position++;
+            collectQuizConcepts(child, kind, context, position, concepts);
         }
+    }
+
+    private static Integer number(JsonNode node, int position) {
+        for (String field : List.of("numero", "orden")) {
+            JsonNode value = node.get(field);
+            if (value != null && value.isIntegralNumber() && value.asInt() > 0) {
+                return value.asInt();
+            }
+        }
+        return position;
     }
 
     private CurriculumGenerationRequest curriculumRequest(JsonNode datos) {
@@ -474,7 +553,8 @@ public class TaskStoreService {
                         record.error,
                         record.resultado,
                         record.expiresAt,
-                        future));
+                        future,
+                        record.avance));
     }
 
     private void update(
@@ -494,7 +574,26 @@ public class TaskStoreService {
                                 ? record.resultado
                                 : objectMapper.valueToTree(resultado),
                         Instant.now().plusSeconds(TTL_SECONDS),
-                        record.future));
+                        record.future,
+                        record.avance));
+    }
+
+    /** Avance por etapas: el texto legible y la parte medible. */
+    private void updateWithAvance(
+            String tareaId,
+            String progreso,
+            TaskDtos.Avance avance) {
+        tasks.computeIfPresent(tareaId, (id, record) ->
+                new TaskRecord(
+                        record.tareaId,
+                        record.tipo,
+                        "PROCESANDO",
+                        progreso,
+                        null,
+                        record.resultado,
+                        Instant.now().plusSeconds(TTL_SECONDS),
+                        record.future,
+                        avance));
     }
 
     /** El TTL cuenta desde la última actualización y nunca purga tareas en curso. */
@@ -542,6 +641,7 @@ public class TaskStoreService {
         private final String error;
         private final JsonNode resultado;
         private final Instant expiresAt;
+        private final TaskDtos.Avance avance;
         private Future<?> future;
 
         private TaskRecord(
@@ -553,6 +653,20 @@ public class TaskStoreService {
                 JsonNode resultado,
                 Instant expiresAt,
                 Future<?> future) {
+            this(tareaId, tipo, estado, progreso, error,
+                    resultado, expiresAt, future, null);
+        }
+
+        private TaskRecord(
+                String tareaId,
+                String tipo,
+                String estado,
+                String progreso,
+                String error,
+                JsonNode resultado,
+                Instant expiresAt,
+                Future<?> future,
+                TaskDtos.Avance avance) {
             this.tareaId = tareaId;
             this.tipo = tipo;
             this.estado = estado;
@@ -561,6 +675,7 @@ public class TaskStoreService {
             this.resultado = resultado;
             this.expiresAt = expiresAt;
             this.future = future;
+            this.avance = avance;
         }
 
         private TaskDtos.StatusResponse toStatus() {
@@ -570,7 +685,8 @@ public class TaskStoreService {
                     estado,
                     progreso,
                     resultado,
-                    error);
+                    error,
+                    avance);
         }
     }
 
