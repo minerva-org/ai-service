@@ -310,7 +310,7 @@ class TaskStoreServiceTest {
                                         "Correcta", true),
                                 new QuizGenerationResponse.OptionDTO(
                                         "Distractor", false)))));
-        when(quizService.generate(any(QuizGenerationRequest.class)))
+        when(quizService.generate(any(QuizGenerationRequest.class), any()))
                 .thenReturn(response);
 
         var created = store.create(new TaskDtos.CreateRequest(
@@ -362,7 +362,7 @@ class TaskStoreServiceTest {
                                         "Correcta", true),
                                 new QuizGenerationResponse.OptionDTO(
                                         "Distractor", false)))));
-        when(quizService.generate(any(QuizGenerationRequest.class)))
+        when(quizService.generate(any(QuizGenerationRequest.class), any()))
                 .thenReturn(response);
 
         var created = store.create(new TaskDtos.CreateRequest(
@@ -370,6 +370,48 @@ class TaskStoreServiceTest {
                 datos));
 
         assertNotNull(created.tareaId());
+    }
+
+    @Test
+    void quizTaskKeepsUnitNumberTopicAndConceptsWithoutContent() throws Exception {
+        var datos = mapper.createObjectNode();
+        datos.put("prompt", "Quiz de la unidad 3.");
+        var arbol = datos.putObject("arbol");
+        var unidad = arbol.putArray("unidades").addObject();
+        unidad.put("id", "u-3");
+        unidad.put("nombre", "Estructuras");
+        unidad.put("numero", 3);
+        var tema = unidad.putArray("temas").addObject();
+        tema.put("id", "t-1");
+        tema.put("nombre", "Pilas");
+        var conceptos = tema.putArray("conceptos");
+        var conContenido = conceptos.addObject();
+        conContenido.put("id", "c-1");
+        conContenido.put("nombre", "Push");
+        conContenido.putArray("contenidos").addObject().put("descripcion", "Inserta en la cima.");
+        var sinContenido = conceptos.addObject();
+        sinContenido.put("id", "c-2");
+        sinContenido.put("nombre", "Pop");
+        sinContenido.putArray("contenidos");
+
+        var captured = new java.util.concurrent.atomic.AtomicReference<QuizGenerationRequest>();
+        var done = new CountDownLatch(1);
+        when(quizService.generate(any(QuizGenerationRequest.class), any()))
+                .thenAnswer(invocation -> {
+                    captured.set(invocation.getArgument(0));
+                    done.countDown();
+                    return new QuizGenerationResponse(List.of());
+                });
+
+        store.create(new TaskDtos.CreateRequest("QUIZ_GENERATE", datos));
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+
+        var concepts = captured.get().concepts();
+        assertEquals(2, concepts.size());
+        assertEquals(3, concepts.get(0).unidadNumero());
+        assertEquals("Pilas", concepts.get(0).temaNombre());
+        assertEquals(1, concepts.get(0).temaNumero());
+        assertFalse(concepts.get(1).hasContent());
     }
 
     @Test

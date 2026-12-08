@@ -19,6 +19,7 @@ import com.minerva.aiservice.service.PdfTextExtractor;
 import com.minerva.aiservice.service.DocumentTextExtractor;
 import com.minerva.aiservice.service.DocumentExtractionService;
 import com.minerva.aiservice.service.CurriculumGenerationService;
+import com.minerva.aiservice.service.QuizGenerationService;
 
 @RestControllerAdvice
 public class AiExceptionHandler {
@@ -93,6 +94,24 @@ public class AiExceptionHandler {
         LOGGER.log(Level.INFO, "AI_SERVICE_NO_USABLE_HIERARCHY");
         return error(HttpStatus.UNPROCESSABLE_CONTENT,
                 "NO_USABLE_HIERARCHY",
+                exception.getMessage());
+    }
+
+    @ExceptionHandler(com.minerva.aiservice.service.QuizGenerationService.InsufficientQuizContentException.class)
+    public ResponseEntity<Map<String, Object>> handleInsufficientQuizContent(
+            QuizGenerationService.InsufficientQuizContentException exception) {
+        LOGGER.log(Level.INFO, "AI_SERVICE_QUIZ_SIN_CONTENIDO");
+        return error(HttpStatus.UNPROCESSABLE_CONTENT,
+                "INSUFFICIENT_QUIZ_CONTENT",
+                exception.getMessage());
+    }
+
+    @ExceptionHandler(com.minerva.aiservice.service.PromptScopeGuard.PromptOutOfScopeException.class)
+    public ResponseEntity<Map<String, Object>> handlePromptOutOfScope(
+            com.minerva.aiservice.service.PromptScopeGuard.PromptOutOfScopeException exception) {
+        LOGGER.log(Level.INFO, "AI_SERVICE_PROMPT_FUERA_DE_ALCANCE: motivo={0}", exception.motivo());
+        return error(HttpStatus.UNPROCESSABLE_CONTENT,
+                "PROMPT_FUERA_DE_ALCANCE",
                 exception.getMessage());
     }
 
