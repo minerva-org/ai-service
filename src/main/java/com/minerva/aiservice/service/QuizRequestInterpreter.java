@@ -56,7 +56,16 @@ final class QuizRequestInterpreter {
             Integer porElemento,
             List<ConceptInput> alcance,
             String descripcionAlcance,
-            List<String> advertencias) {
+            List<String> advertencias,
+            boolean cantidadExplicita) {
+
+        /** Sin cantidad pedida por el docente (se usó el valor por defecto). */
+        QuizSpec(int solicitadas, int total, boolean limiteAplicado, Elemento elemento,
+                Integer porElemento, List<ConceptInput> alcance, String descripcionAlcance,
+                List<String> advertencias) {
+            this(solicitadas, total, limiteAplicado, elemento, porElemento, alcance,
+                    descripcionAlcance, advertencias, false);
+        }
     }
 
     private record Extraction(
@@ -201,7 +210,8 @@ final class QuizRequestInterpreter {
                 new Object[]{requested, total, elemento, porElemento, units,
                         topics.values(), namedConcepts.values(), scope.size()});
         return new QuizSpec(requested, total, limited, elemento, porElemento,
-                List.copyOf(scope), description, List.copyOf(warnings));
+                List.copyOf(scope), description, List.copyOf(warnings),
+                perElement.isPresent() || explicit.isPresent());
     }
 
     static int countElements(List<ConceptInput> scope, Elemento elemento) {

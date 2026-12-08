@@ -17,7 +17,9 @@ import com.minerva.aiservice.service.QuizRequestInterpreter.QuizSpec;
  * de un concepto puede sostener.
  */
 final class QuizCoveragePlanner {
+    /** Tope sugerido por subtema cuando el docente no pide una cantidad. */
     static final int MAX_PER_CONCEPT = 3;
+    static final int UNLIMITED = Integer.MAX_VALUE / 2;
 
     /** Un concepto del alcance con su cuota en el plan. */
     static final class Slot {
@@ -70,6 +72,16 @@ final class QuizCoveragePlanner {
         return 2;
     }
 
+    /**
+     * Capacidad del slot: la sugerida por el contenido, salvo que el docente haya
+     * pedido una cantidad explícita; entonces cualquier subtema con contenido
+     * puede recibir las preguntas que hagan falta. Sin contenido sigue siendo 0.
+     */
+    static int effectiveCapacity(ConceptInput concept, boolean cantidadExplicita) {
+        int natural = capacity(concept);
+        return cantidadExplicita && natural > 0 ? UNLIMITED : natural;
+    }
+
     static QuizPlan plan(QuizSpec spec) {
         List<String> warnings = new ArrayList<>();
         Map<String, List<ConceptInput>> groups = groups(spec);
@@ -79,16 +91,35 @@ final class QuizCoveragePlanner {
         int planned = 0;
         for (Map.Entry<String, List<ConceptInput>> group : groups.entrySet()) {
             int target = targets.getOrDefault(group.getKey(), 0);
-            List<Slot> groupSlots = interleaveByTopic(group.getValue()).stream()
-                    .map(concept -> new Slot(concept, group.getKey(), capacity(concept), 0))
+            List<ConceptInput> ordered = interleaveByTopic(group.getValue());
+            List<Slot> groupSlots = ordered.stream()
+                    .map(concept -> new Slot(concept, group.getKey(),
+                            effectiveCapacity(concept, spec.cantidadExplicita()), 0))
                     .toList();
             int remaining = target;
+            // Primero cobertura y la capacidad sugerida por el contenido (1–3 por subtema).
             for (int layer = 1; layer <= MAX_PER_CONCEPT && remaining > 0; layer++) {
                 for (Slot slot : groupSlots) {
                     if (remaining == 0) {
                         break;
                     }
-                    if (slot.capacidad >= layer) {
+                    if (capacity(slot.concept) >= layer) {
+                        slot.objetivo++;
+                        remaining--;
+                    }
+                }
+            }
+            // Con cantidad explícita del docente, lo que falte se reparte en rondas
+            // parejas entre los subtemas con contenido, sin el tope sugerido.
+            boolean anyWithContent = groupSlots.stream().anyMatch(slot -> slot.capacidad > 0);
+            while (spec.cantidadExplicita() && remaining > 0 && anyWithContent) {
+                int min = groupSlots.stream().filter(slot -> slot.capacidad > 0)
+                        .mapToInt(slot -> slot.objetivo).min().orElse(0);
+                for (Slot slot : groupSlots) {
+                    if (remaining == 0) {
+                        break;
+                    }
+                    if (slot.capacidad > 0 && slot.objetivo == min) {
                         slot.objetivo++;
                         remaining--;
                     }

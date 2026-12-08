@@ -48,6 +48,7 @@ class QuizHarnessTest {
     void interpretsExplicitCountWithinUnit() {
         QuizSpec spec = interpret("Quiero un quiz con 15 preguntas de la unidad 2", "{}");
         assertEquals(15, spec.total());
+        assertTrue(spec.cantidadExplicita());
         assertTrue(spec.alcance().stream().allMatch(concept -> concept.unidadNumero() == 2));
         assertEquals("Unidad 2", spec.descripcionAlcance());
     }
@@ -62,6 +63,7 @@ class QuizHarnessTest {
     @Test
     void defaultsToTenAndCapsAtThirty() {
         assertEquals(10, interpret("Hazme un quiz general", "{}").total());
+        assertFalse(interpret("Hazme un quiz general", "{}").cantidadExplicita());
         QuizSpec capped = interpret("Quiero 50 preguntas", "{}");
         assertEquals(30, capped.total());
         assertTrue(capped.limiteAplicado());
@@ -113,6 +115,38 @@ class QuizHarnessTest {
         var plan = QuizCoveragePlanner.plan(spec(10, List.of(
                 concept("c1", "Uno", 1, "T", LONG.repeat(20)))));
         assertEquals(3, plan.planificadas());
+    }
+
+    @Test
+    void explicitCountIgnoresSuggestedCapPerConcept() {
+        var plan = QuizCoveragePlanner.plan(explicitSpec(10, List.of(
+                concept("c1", "Uno", 1, "T", LONG.repeat(20)))));
+        assertEquals(10, plan.planificadas());
+        assertTrue(plan.advertencias().isEmpty());
+    }
+
+    @Test
+    void explicitCountKeepsCoverageAndSkipsConceptsWithoutContent() {
+        var plan = QuizCoveragePlanner.plan(explicitSpec(9, List.of(
+                concept("c1", "Amplio", 1, "T1", LONG.repeat(20)),
+                concept("c2", "Breve", 1, "T2", "corto"),
+                concept("c3", "Vacio", 1, "T3", null))));
+        assertEquals(9, plan.planificadas());
+        assertTrue(plan.advertencias().isEmpty());
+        Map<String, Integer> byId = new java.util.HashMap<>();
+        plan.slots().forEach(slot -> byId.put(slot.concept.id(), slot.objetivo));
+        assertEquals(0, byId.get("c3"));
+        // Primero la capacidad sugerida (3 y 1); el resto se reparte parejo: 5 y 4.
+        assertEquals(5, byId.get("c1"));
+        assertEquals(4, byId.get("c2"));
+    }
+
+    @Test
+    void explicitCountStillWarnsWhenNothingHasContent() {
+        var plan = QuizCoveragePlanner.plan(explicitSpec(5, List.of(
+                concept("c1", "Vacio", 1, "T", null))));
+        assertEquals(0, plan.planificadas());
+        assertTrue(plan.advertencias().get(0).contains("Solo hay contenido para 0 de 5"));
     }
 
     // ---------- Etapas 3 y 4: servicio completo ----------
@@ -247,6 +281,11 @@ class QuizHarnessTest {
         model.interpreter = ignored -> modelAnswer;
         return new QuizRequestInterpreter(model.client(), MAPPER, ModelCallRetry.none())
                 .interpret(new QuizGenerationRequest(prompt, curriculum(LONG)));
+    }
+
+    private static QuizSpec explicitSpec(int total, List<ConceptInput> scope) {
+        return new QuizSpec(total, total, false, Elemento.NINGUNO, null,
+                scope, "todo el temario", List.of(), true);
     }
 
     private static QuizSpec spec(int total, List<ConceptInput> scope) {

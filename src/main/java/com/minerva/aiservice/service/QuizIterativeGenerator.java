@@ -343,7 +343,10 @@ final class QuizIterativeGenerator {
             List<Slot> slots) {
         int missing = deficit(exhausted, accepted);
         int moved = 0;
-        for (int layer = 1; layer <= QuizCoveragePlanner.MAX_PER_CONCEPT && missing > 0; layer++) {
+        // Con cantidad explícita los objetivos pueden pasar de 3: las capas llegan hasta donde haga falta.
+        int maxLayer = Math.max(QuizCoveragePlanner.MAX_PER_CONCEPT,
+                slots.stream().mapToInt(slot -> slot.objetivo).max().orElse(0) + missing);
+        for (int layer = 1; layer <= maxLayer && missing > 0; layer++) {
             for (Slot other : slots) {
                 if (missing == 0) {
                     break;
