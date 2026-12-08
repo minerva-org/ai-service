@@ -57,14 +57,45 @@ final class QuizRequestInterpreter {
             List<ConceptInput> alcance,
             String descripcionAlcance,
             List<String> advertencias,
-            boolean cantidadExplicita) {
+            boolean cantidadExplicita,
+            List<Cuota> cuotas) {
+
+        QuizSpec {
+            cuotas = cuotas == null ? List.of() : List.copyOf(cuotas);
+        }
 
         /** Sin cantidad pedida por el docente (se usó el valor por defecto). */
         QuizSpec(int solicitadas, int total, boolean limiteAplicado, Elemento elemento,
                 Integer porElemento, List<ConceptInput> alcance, String descripcionAlcance,
                 List<String> advertencias) {
             this(solicitadas, total, limiteAplicado, elemento, porElemento, alcance,
-                    descripcionAlcance, advertencias, false);
+                    descripcionAlcance, advertencias, false, List.of());
+        }
+
+        QuizSpec(int solicitadas, int total, boolean limiteAplicado, Elemento elemento,
+                Integer porElemento, List<ConceptInput> alcance, String descripcionAlcance,
+                List<String> advertencias, boolean cantidadExplicita) {
+            this(solicitadas, total, limiteAplicado, elemento, porElemento, alcance,
+                    descripcionAlcance, advertencias, cantidadExplicita, List.of());
+        }
+    }
+
+    /**
+     * Parte del quiz pedida para unidades concretas ("5 de la unidad 1 y 5 de la
+     * unidad 2"). {@code cantidad} ya viene ajustada al máximo por quiz.
+     */
+    record Cuota(int cantidad, List<Integer> unidades) {
+        Cuota {
+            unidades = List.copyOf(unidades);
+        }
+
+        String etiqueta() {
+            if (unidades.size() == 1) {
+                return "la Unidad " + unidades.get(0);
+            }
+            List<String> names = unidades.stream().map(String::valueOf).toList();
+            return "las unidades " + String.join(", ", names.subList(0, names.size() - 1))
+                    + " y " + names.get(names.size() - 1);
         }
     }
 
@@ -184,10 +215,31 @@ final class QuizRequestInterpreter {
             explicit = Optional.of(model.cantidadExplicita());
         }
 
+        // Cantidades por unidad ("5 de la unidad 1 y 5 de la unidad 2"): mandan sobre
+        // la primera cantidad explícita, que solo vería el primer "5 preguntas".
+        List<QuizPromptParser.UnitSegment> segments = QuizPromptParser.unitSegments(prompt).stream()
+                .map(segment -> new QuizPromptParser.UnitSegment(segment.cantidad(),
+                        segment.unidades().stream().filter(units::contains).toList()))
+                .filter(segment -> !segment.unidades().isEmpty())
+                .toList();
+
         Elemento elemento = Elemento.NINGUNO;
         Integer porElemento = null;
         int requested;
-        if (perElement.isPresent()) {
+        List<Cuota> cuotas = List.of();
+        if (!segments.isEmpty()) {
+            requested = segments.stream().mapToInt(QuizPromptParser.UnitSegment::cantidad).sum();
+            cuotas = cuotas(segments, Math.min(MAX_QUESTIONS, requested));
+            // El reparto manda; si además se escribió un total distinto, se avisa.
+            int sum = requested;
+            QuizPromptParser.totalOutsideSegments(prompt)
+                    .filter(stated -> stated != sum)
+                    .ifPresent(stated -> warnings.add("Pediste " + stated
+                            + (stated == 1 ? " pregunta" : " preguntas")
+                            + ", pero el reparto por unidad suma " + sum
+                            + "; se respeta el reparto."));
+            explicit = Optional.of(requested);
+        } else if (perElement.isPresent()) {
             elemento = perElement.get().elemento();
             porElemento = perElement.get().cantidad();
             requested = porElemento * countElements(scope, elemento);
@@ -204,14 +256,43 @@ final class QuizRequestInterpreter {
                     + " preguntas; el máximo por quiz es " + MAX_QUESTIONS + ".");
         }
 
-        String description = describe(units, topics.values(), namedConcepts.values());
+        String description = cuotas.isEmpty()
+                ? describe(units, topics.values(), namedConcepts.values())
+                : cuotas.stream()
+                        .map(cuota -> cuota.cantidad() + " de " + cuota.etiqueta()
+                                .replaceFirst("^la ", "").replaceFirst("^las ", ""))
+                        .collect(Collectors.joining(" y "));
         LOGGER.log(Level.INFO,
-                "QUIZ_INTERPRETACION: solicitadas={0}, total={1}, elemento={2}, porElemento={3}, unidades={4}, temas={5}, conceptos={6}, alcance={7}",
+                "QUIZ_INTERPRETACION: solicitadas={0}, total={1}, elemento={2}, porElemento={3}, unidades={4}, temas={5}, conceptos={6}, alcance={7}, cuotas={8}",
                 new Object[]{requested, total, elemento, porElemento, units,
-                        topics.values(), namedConcepts.values(), scope.size()});
+                        topics.values(), namedConcepts.values(), scope.size(), cuotas});
         return new QuizSpec(requested, total, limited, elemento, porElemento,
                 List.copyOf(scope), description, List.copyOf(warnings),
-                perElement.isPresent() || explicit.isPresent());
+                perElement.isPresent() || explicit.isPresent(), cuotas);
+    }
+
+    /** Cuotas por unidad; si la suma pasa del máximo, se reducen en proporción. */
+    static List<Cuota> cuotas(List<QuizPromptParser.UnitSegment> segments, int total) {
+        int requested = segments.stream().mapToInt(QuizPromptParser.UnitSegment::cantidad).sum();
+        List<Cuota> result = new ArrayList<>();
+        if (requested <= total) {
+            segments.forEach(segment -> result.add(new Cuota(segment.cantidad(), segment.unidades())));
+            return result;
+        }
+        int[] amounts = new int[segments.size()];
+        int assigned = 0;
+        for (int i = 0; i < segments.size(); i++) {
+            amounts[i] = segments.get(i).cantidad() * total / requested;
+            assigned += amounts[i];
+        }
+        for (int i = 0; assigned < total; i = (i + 1) % segments.size()) {
+            amounts[i]++;
+            assigned++;
+        }
+        for (int i = 0; i < segments.size(); i++) {
+            result.add(new Cuota(amounts[i], segments.get(i).unidades()));
+        }
+        return result;
     }
 
     static int countElements(List<ConceptInput> scope, Elemento elemento) {

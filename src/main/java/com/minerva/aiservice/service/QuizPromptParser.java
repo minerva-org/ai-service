@@ -60,10 +60,29 @@ final class QuizPromptParser {
     private static final Pattern QUIZ_OF = Pattern.compile(
             "\\b(?:quiz|cuestionario|examen|evaluacion)\\s+(?:de|con)\\s+"
                     + NUM + "\\b(?!\\s*(?:unidad|tema|subtema|concepto))");
+    /**
+     * Lista de unidades: "1", "1, 2 y 3", "1 a 3". Un número seguido de
+     * "preguntas" o "de …" ya no es unidad sino la cantidad del siguiente
+     * tramo: en "unidad 1 y 5 de la unidad 2" la lista es solo "1".
+     */
+    private static final String UNIT_LIST =
+            UNIT_NUM + "(?:\\s*(?:,|y|e|-|a|al)\\s*" + UNIT_NUM
+                    + "(?!\\s+" + QUESTION + ")(?!\\s+(?:de|para|sobre|en|del)\\b))*";
     private static final Pattern UNITS = Pattern.compile(
-            "\\bunidad(?:es)?\\s+(" + UNIT_NUM + "(?:\\s*(?:,|y|e|-|a|al)\\s*"
-                    + UNIT_NUM + ")*)\\b");
+            "\\bunidad(?:es)?\\s+(" + UNIT_LIST + ")\\b");
     private static final Pattern ANY_NUMBER = Pattern.compile("\\b" + NUM + "\\b");
+    /**
+     * "5 preguntas de la unidad 1", "otras 5 de la unidad 2", "3 preguntas faciles
+     * sobre las unidades 3 y 4": una cantidad ligada a unidades concretas.
+     */
+    private static final Pattern UNIT_SEGMENT = Pattern.compile(
+            "\\b" + NUM + "\\s+(" + QUESTION + "\\s+)?(?:[a-z]+\\s+){0,3}?"
+                    + "(?:de|para|sobre|en|del|acerca de)\\s+(?:la\\s+|las\\s+|el\\s+)?"
+                    + "unidad(?:es)?\\s+(" + UNIT_LIST + ")\\b");
+
+    /** Cantidad pedida para un conjunto de unidades. */
+    record UnitSegment(int cantidad, List<Integer> unidades) {
+    }
 
     private QuizPromptParser() {
     }
@@ -97,30 +116,83 @@ final class QuizPromptParser {
         return Optional.empty();
     }
 
+    /**
+     * Cantidades por unidad: "5 preguntas de la unidad 1 y otras 5 de la unidad 2".
+     * Solo devuelve algo si hay al menos dos cantidades ligadas a unidades; con una
+     * sola, la cantidad explícita y el alcance por unidad ya lo cubren.
+     */
+    static List<UnitSegment> unitSegments(String prompt) {
+        List<UnitSegment> segments = new ArrayList<>();
+        Matcher matcher = UNIT_SEGMENT.matcher(QuizText.normalize(prompt));
+        while (matcher.find()) {
+            Integer cantidad = number(matcher.group(1));
+            boolean article = matcher.group(2) == null
+                    && (matcher.group(1).equals("un") || matcher.group(1).equals("una"));
+            if (article) {
+                continue; // "un quiz de la unidad 1": "un" es artículo, no cantidad.
+            }
+            List<Integer> units = parseUnitList(matcher.group(3));
+            if (cantidad != null && cantidad > 0 && !units.isEmpty()) {
+                segments.add(new UnitSegment(cantidad, units));
+            }
+        }
+        return segments.size() >= 2 ? segments : List.of();
+    }
+
+    /**
+     * Cantidad total escrita fuera del reparto por unidad: en "quiz de 15 preguntas:
+     * 5 de la unidad 1 y 5 de la unidad 2" devuelve 15. Vacío si no hay una.
+     */
+    static Optional<Integer> totalOutsideSegments(String prompt) {
+        String normalized = QuizText.normalize(prompt);
+        List<int[]> spans = new ArrayList<>();
+        Matcher segment = UNIT_SEGMENT.matcher(normalized);
+        while (segment.find()) {
+            spans.add(new int[]{segment.start(), segment.end()});
+        }
+        for (Pattern pattern : List.of(QUIZ_OF, EXPLICIT)) {
+            Matcher matcher = pattern.matcher(normalized);
+            while (matcher.find()) {
+                int start = matcher.start(1);
+                boolean inside = spans.stream().anyMatch(span -> start >= span[0] && start < span[1]);
+                Integer value = number(matcher.group(1));
+                if (!inside && value != null && value > 0) {
+                    return Optional.of(value);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
     /** Números de unidad mencionados: "unidad 2", "unidades 1, 2 y 3", "unidades 1 a 3". */
     static List<Integer> unitNumbers(String prompt) {
         Set<Integer> numbers = new LinkedHashSet<>();
         Matcher matcher = UNITS.matcher(QuizText.normalize(prompt));
         while (matcher.find()) {
-            String list = matcher.group(1);
-            Matcher range = Pattern.compile(
-                    "(" + UNIT_NUM + ")\\s*(?:-|a|al)\\s*(" + UNIT_NUM + ")")
-                    .matcher(list);
-            if (range.matches()) {
-                Integer from = unitNumber(range.group(1));
-                Integer to = unitNumber(range.group(2));
-                if (from != null && to != null && from <= to && to - from < 20) {
-                    for (int value = from; value <= to; value++) {
-                        numbers.add(value);
-                    }
-                    continue;
-                }
-            }
-            for (String part : list.split("\\s*(?:,|\\by\\b|\\be\\b)\\s*")) {
-                Integer value = unitNumber(part.trim());
-                if (value != null) {
+            numbers.addAll(parseUnitList(matcher.group(1)));
+        }
+        return new ArrayList<>(numbers);
+    }
+
+    private static List<Integer> parseUnitList(String list) {
+        Set<Integer> numbers = new LinkedHashSet<>();
+        Matcher range = Pattern.compile(
+                "(" + UNIT_NUM + ")\\s*(?:-|a|al)\\s*(" + UNIT_NUM + ")")
+                .matcher(list.trim());
+        if (range.matches()) {
+            Integer from = unitNumber(range.group(1));
+            Integer to = unitNumber(range.group(2));
+            if (from != null && to != null && from <= to && to - from < 20) {
+                for (int value = from; value <= to; value++) {
                     numbers.add(value);
                 }
+                return new ArrayList<>(numbers);
+            }
+        }
+        for (String part : list.split("\\s*(?:,|\\by\\b|\\be\\b)\\s*")) {
+            Integer value = unitNumber(part.trim());
+            if (value != null) {
+                numbers.add(value);
             }
         }
         return new ArrayList<>(numbers);

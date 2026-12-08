@@ -20,6 +20,7 @@ final class QuizCoveragePlanner {
     /** Tope sugerido por subtema cuando el docente no pide una cantidad. */
     static final int MAX_PER_CONCEPT = 3;
     static final int UNLIMITED = Integer.MAX_VALUE / 2;
+    private static final String CUOTA_KEY = "cuota-";
 
     /** Un concepto del alcance con su cuota en el plan. */
     static final class Slot {
@@ -127,23 +128,37 @@ final class QuizCoveragePlanner {
             }
             int assigned = target - remaining;
             planned += assigned;
-            if (remaining > 0) {
-                String label = groupLabel(spec, group.getValue());
-                StringBuilder warning = new StringBuilder("Solo hay contenido para ")
-                        .append(assigned).append(" de ").append(target)
-                        .append(" preguntas en ").append(label).append('.');
-                List<String> empty = group.getValue().stream()
-                        .filter(concept -> !concept.hasContent())
-                        .map(ConceptInput::name)
-                        .distinct()
-                        .toList();
+            String label = groupLabel(spec, group.getKey(), group.getValue());
+            int suggested = groupSlots.stream().mapToInt(slot -> capacity(slot.concept)).sum();
+            if (remaining == 0 && assigned > suggested) {
+                // Cantidad explícita por encima de lo que el contenido sostiene con holgura.
+                long withContent = groupSlots.stream().filter(slot -> slot.capacidad > 0).count();
+                warnings.add("Con el contenido disponible en " + label + " se recomiendan hasta "
+                        + suggested + (suggested == 1 ? " pregunta" : " preguntas")
+                        + " (" + withContent + (withContent == 1 ? " subtema" : " subtemas")
+                        + " con contenido); se generarán " + assigned
+                        + ", así que algunas pueden tratar ideas parecidas.");
+            }
+            List<String> empty = group.getValue().stream()
+                    .filter(concept -> !concept.hasContent())
+                    .map(ConceptInput::name)
+                    .distinct()
+                    .toList();
+            String emptyList = empty.isEmpty() ? "" : " Subtemas sin contenido: "
+                    + empty.stream().limit(5).collect(Collectors.joining(", "))
+                    + (empty.size() > 5 ? " y " + (empty.size() - 5) + " más" : "") + ".";
+            if (remaining > 0 && !spec.cantidadExplicita() && assigned > 0) {
+                // Sin cantidad pedida, el total por defecto solo es un tope: se produce lo
+                // que el contenido válido sostiene. No es un faltante; solo se informa
+                // qué subtemas quedaron fuera por no tener contenido.
                 if (!empty.isEmpty()) {
-                    warning.append(" Subtemas sin contenido: ")
-                            .append(empty.stream().limit(5).collect(Collectors.joining(", ")))
-                            .append(empty.size() > 5 ? " y " + (empty.size() - 5) + " más" : "")
-                            .append('.');
+                    warnings.add("Se planearon " + assigned
+                            + (assigned == 1 ? " pregunta" : " preguntas")
+                            + " con el contenido disponible en " + label + "." + emptyList);
                 }
-                warnings.add(warning.toString());
+            } else if (remaining > 0) {
+                warnings.add("Solo hay contenido para " + assigned + " de " + target
+                        + " preguntas en " + label + "." + emptyList);
             }
             slots.addAll(groupSlots);
         }
@@ -152,6 +167,21 @@ final class QuizCoveragePlanner {
 
     private static Map<String, List<ConceptInput>> groups(QuizSpec spec) {
         Map<String, List<ConceptInput>> groups = new LinkedHashMap<>();
+        if (!spec.cuotas().isEmpty()) {
+            // Un grupo por cuota, aunque su unidad no tenga subtemas: así se avisa.
+            for (int i = 0; i < spec.cuotas().size(); i++) {
+                groups.put(CUOTA_KEY + i, new ArrayList<>());
+            }
+            for (ConceptInput concept : spec.alcance()) {
+                for (int i = 0; i < spec.cuotas().size(); i++) {
+                    if (spec.cuotas().get(i).unidades().contains(concept.unidadNumero())) {
+                        groups.get(CUOTA_KEY + i).add(concept);
+                        break;
+                    }
+                }
+            }
+            return groups;
+        }
         for (ConceptInput concept : spec.alcance()) {
             String key = switch (spec.elemento()) {
                 case UNIDAD -> concept.unidadKey();
@@ -171,6 +201,12 @@ final class QuizCoveragePlanner {
             return targets;
         }
         List<String> keys = new ArrayList<>(groups(spec).keySet());
+        if (!spec.cuotas().isEmpty()) {
+            for (int i = 0; i < spec.cuotas().size(); i++) {
+                targets.put(CUOTA_KEY + i, spec.cuotas().get(i).cantidad());
+            }
+            return targets;
+        }
         if (spec.elemento() == Elemento.NINGUNO) {
             targets.put(keys.get(0), spec.total());
             return targets;
@@ -205,7 +241,13 @@ final class QuizCoveragePlanner {
         return ordered;
     }
 
-    private static String groupLabel(QuizSpec spec, List<ConceptInput> concepts) {
+    private static String groupLabel(QuizSpec spec, String key, List<ConceptInput> concepts) {
+        if (key.startsWith(CUOTA_KEY)) {
+            return spec.cuotas().get(Integer.parseInt(key.substring(CUOTA_KEY.length()))).etiqueta();
+        }
+        if (concepts.isEmpty()) {
+            return spec.descripcionAlcance();
+        }
         ConceptInput first = concepts.get(0);
         return switch (spec.elemento()) {
             case UNIDAD -> first.unidadNumero() != null

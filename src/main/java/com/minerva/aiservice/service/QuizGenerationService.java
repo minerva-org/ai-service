@@ -102,8 +102,11 @@ public class QuizGenerationService {
         QuizSpec spec = interpreter.interpret(request);
         warnings.addAll(spec.advertencias());
         sink.report(Etapa.INTERPRETANDO,
-                "Se " + (spec.total() == 1 ? "pidió 1 pregunta" : "pidieron " + spec.total() + " preguntas")
-                        + " de " + spec.descripcionAlcance(),
+                spec.cantidadExplicita()
+                        ? "Se " + (spec.total() == 1 ? "pidió 1 pregunta" : "pidieron " + spec.total() + " preguntas")
+                                + " de " + spec.descripcionAlcance()
+                        : "Sin cantidad indicada: hasta " + spec.total() + " preguntas de "
+                                + spec.descripcionAlcance() + ", según el contenido disponible",
                 null, spec.total());
 
         // 2. Plan de cobertura.
@@ -137,8 +140,10 @@ public class QuizGenerationService {
             throw new AiModelClient.InvalidModelResponseException(
                     "No valid quiz questions remained after validation.");
         }
+        // Sin cantidad pedida, lo "solicitado" es lo que el contenido permitió planear:
+        // así el cliente no reporta un faltante que el docente nunca pidió.
         QuizGenerationResponse.Resumen resumen = new QuizGenerationResponse.Resumen(
-                spec.solicitadas(),
+                spec.cantidadExplicita() ? spec.solicitadas() : plan.planificadas(),
                 plan.planificadas(),
                 questions.size(),
                 spec.limiteAplicado(),

@@ -103,11 +103,45 @@ class QuizHarnessTest {
         List<ConceptInput> concepts = List.of(
                 concept("c1", "Uno", 1, "T", "corto"),
                 concept("c2", "Dos", 1, "T", null));
-        var plan = QuizCoveragePlanner.plan(spec(5, concepts));
+        var plan = QuizCoveragePlanner.plan(explicitSpec(5, concepts));
+        // Pedida explícitamente: el subtema con contenido absorbe las 5 y se avisa la capacidad.
+        assertEquals(5, plan.planificadas());
+        assertTrue(plan.advertencias().get(0).contains("se recomiendan hasta 1 pregunta"));
+    }
+
+    @Test
+    void withoutRequestedCountProducesWhatContentAllows() {
+        List<ConceptInput> concepts = List.of(
+                concept("c1", "Uno", 1, "T", "corto"),
+                concept("c2", "Dos", 1, "T", null));
+        var plan = QuizCoveragePlanner.plan(spec(10, concepts));
         assertEquals(1, plan.planificadas());
-        assertEquals(1, plan.advertencias().size());
-        assertTrue(plan.advertencias().get(0).contains("Solo hay contenido para 1 de 5"));
-        assertTrue(plan.advertencias().get(0).contains("Dos"));
+        // No es un faltante: el docente no pidió 10. Solo se informa qué quedó fuera.
+        assertEquals(List.of("Se planearon 1 pregunta con el contenido disponible en todo el temario."
+                + " Subtemas sin contenido: Dos."), plan.advertencias());
+
+        var full = QuizCoveragePlanner.plan(spec(10, List.of(concept("c1", "Uno", 1, "T", "corto"))));
+        assertEquals(1, full.planificadas());
+        assertTrue(full.advertencias().isEmpty());
+    }
+
+    @Test
+    void summaryReportsPlannedAsRequestedWhenNoCountWasGiven() {
+        FakeModel model = new FakeModel();
+        model.generator = payload -> questions(payload, false);
+        var service = new QuizGenerationService(
+                model.client(), MAPPER, Validation.buildDefaultValidatorFactory().getValidator(),
+                null, ModelCallRetry.none());
+        List<ConceptInput> concepts = List.of(
+                concept("c1", "Uno", 1, "T1", "corto"),
+                concept("c2", "Dos", 1, "T2", "corto"));
+
+        QuizGenerationResponse response = service.generate(
+                new QuizGenerationRequest("Hazme un quiz de repaso", concepts));
+
+        assertEquals(2, response.questions().size());
+        assertEquals(2, response.resumen().solicitadas());
+        assertTrue(response.resumen().advertencias().isEmpty());
     }
 
     @Test
@@ -122,7 +156,10 @@ class QuizHarnessTest {
         var plan = QuizCoveragePlanner.plan(explicitSpec(10, List.of(
                 concept("c1", "Uno", 1, "T", LONG.repeat(20)))));
         assertEquals(10, plan.planificadas());
-        assertTrue(plan.advertencias().isEmpty());
+        // Se genera todo lo pedido, pero se avisa cuánto sostiene el contenido.
+        assertEquals(List.of("Con el contenido disponible en todo el temario se recomiendan hasta 3 preguntas"
+                        + " (1 subtema con contenido); se generarán 10, así que algunas pueden tratar ideas parecidas."),
+                plan.advertencias());
     }
 
     @Test
@@ -132,7 +169,8 @@ class QuizHarnessTest {
                 concept("c2", "Breve", 1, "T2", "corto"),
                 concept("c3", "Vacio", 1, "T3", null))));
         assertEquals(9, plan.planificadas());
-        assertTrue(plan.advertencias().isEmpty());
+        assertEquals(1, plan.advertencias().size());
+        assertTrue(plan.advertencias().get(0).contains("se recomiendan hasta 4 preguntas (2 subtemas"));
         Map<String, Integer> byId = new java.util.HashMap<>();
         plan.slots().forEach(slot -> byId.put(slot.concept.id(), slot.objetivo));
         assertEquals(0, byId.get("c3"));
@@ -147,6 +185,94 @@ class QuizHarnessTest {
                 concept("c1", "Vacio", 1, "T", null))));
         assertEquals(0, plan.planificadas());
         assertTrue(plan.advertencias().get(0).contains("Solo hay contenido para 0 de 5"));
+    }
+
+    // ---------- Cantidades por unidad ----------
+
+    @Test
+    void parsesOneCountPerUnit() {
+        var segments = QuizPromptParser.unitSegments(
+                "Generame 5 preguntas de la unidad 1 y otras 5 preguntas de la unidad 2");
+        assertEquals(List.of(
+                new QuizPromptParser.UnitSegment(5, List.of(1)),
+                new QuizPromptParser.UnitSegment(5, List.of(2))), segments);
+        assertEquals(List.of(
+                new QuizPromptParser.UnitSegment(4, List.of(1, 2)),
+                new QuizPromptParser.UnitSegment(3, List.of(3))),
+                QuizPromptParser.unitSegments("4 preguntas faciles de las unidades 1 y 2, y 3 de la unidad 3"));
+        assertEquals(List.of(1, 2), QuizPromptParser.unitNumbers("5 de la unidad 1 y 5 de la unidad 2"));
+        assertEquals(List.of(1, 2, 3), QuizPromptParser.unitNumbers("de las unidades 1, 2 y 3"));
+        // Una sola cantidad no es reparto por unidad; "un" es artículo.
+        assertTrue(QuizPromptParser.unitSegments("15 preguntas de la unidad 2").isEmpty());
+        assertTrue(QuizPromptParser.unitSegments(
+                "Haz un quiz de la unidad 1 y 5 preguntas de la unidad 2").isEmpty());
+    }
+
+    @Test
+    void sumsCountsPerUnitAndWarnsWhenContentIsThin() {
+        List<ConceptInput> concepts = List.of(
+                concept("c1", "Uno", 1, "T1", LONG.repeat(20)),
+                concept("c2", "Dos", 1, "T2", LONG.repeat(20)),
+                concept("c3", "Tres", 1, "T3", null),
+                concept("c4", "Cuatro", 2, "T4", LONG.repeat(20)),
+                concept("c5", "Cinco", 2, "T5", null));
+        QuizSpec spec = interpret(
+                "Generame 5 preguntas de la unidad 1 y otras 5 preguntas de la unidad 2", "{}", concepts);
+
+        assertEquals(10, spec.total());
+        assertTrue(spec.cantidadExplicita());
+        assertEquals(2, spec.cuotas().size());
+
+        var plan = QuizCoveragePlanner.plan(spec);
+        assertEquals(10, plan.planificadas());
+        Map<String, Integer> byId = new java.util.HashMap<>();
+        plan.slots().forEach(slot -> byId.put(slot.concept.id(), slot.objetivo));
+        assertEquals(5, byId.get("c1") + byId.get("c2"));
+        assertEquals(5, byId.get("c4"));
+        assertEquals(0, byId.get("c3") + byId.get("c5"));
+        // Unidad 1 sostiene 6 (2 subtemas × 3): sin aviso. Unidad 2 solo 3: aviso con la cifra.
+        assertEquals(1, plan.advertencias().size());
+        assertTrue(plan.advertencias().get(0).startsWith(
+                "Con el contenido disponible en la Unidad 2 se recomiendan hasta 3 preguntas (1 subtema"));
+    }
+
+    @Test
+    void breakdownWinsOverMismatchedTotalAndWarns() {
+        QuizSpec spec = interpret(
+                "Quiz de 15 preguntas: 5 de la unidad 1 y 5 de la unidad 2", "{}");
+        assertEquals(10, spec.total());
+        assertTrue(spec.advertencias().contains(
+                "Pediste 15 preguntas, pero el reparto por unidad suma 10; se respeta el reparto."));
+
+        QuizSpec over = interpret(
+                "10 preguntas en total, 8 de la unidad 1 y 5 de la unidad 2", "{}");
+        assertEquals(13, over.total());
+        assertTrue(over.advertencias().stream().anyMatch(w -> w.startsWith("Pediste 10 preguntas")));
+
+        QuizSpec matching = interpret(
+                "Quiz de 10 preguntas: 5 de la unidad 1 y 5 de la unidad 2", "{}");
+        assertEquals(10, matching.total());
+        assertEquals(List.of(), matching.advertencias());
+    }
+
+    @Test
+    void scalesCountsPerUnitToTheMaximum() {
+        QuizSpec spec = interpret("20 preguntas de la unidad 1 y 20 preguntas de la unidad 2", "{}");
+        assertEquals(30, spec.total());
+        assertTrue(spec.limiteAplicado());
+        assertEquals(List.of(15, 15), spec.cuotas().stream().map(QuizRequestInterpreter.Cuota::cantidad).toList());
+    }
+
+    @Test
+    void warnsWithAvailableCountWhenOneUnitHasNoContent() {
+        List<ConceptInput> concepts = List.of(
+                concept("c1", "Uno", 1, "T1", LONG.repeat(20)),
+                concept("c2", "Dos", 2, "T2", null));
+        var plan = QuizCoveragePlanner.plan(interpret(
+                "5 preguntas de la unidad 1 y 5 preguntas de la unidad 2", "{}", concepts));
+        assertEquals(5, plan.planificadas());
+        assertTrue(plan.advertencias().stream().anyMatch(warning ->
+                warning.startsWith("Solo hay contenido para 0 de 5 preguntas en la Unidad 2")));
     }
 
     // ---------- Etapas 3 y 4: servicio completo ----------
@@ -277,10 +403,14 @@ class QuizHarnessTest {
     // ---------- utilidades ----------
 
     private static QuizSpec interpret(String prompt, String modelAnswer) {
+        return interpret(prompt, modelAnswer, curriculum(LONG));
+    }
+
+    private static QuizSpec interpret(String prompt, String modelAnswer, List<ConceptInput> concepts) {
         FakeModel model = new FakeModel();
         model.interpreter = ignored -> modelAnswer;
         return new QuizRequestInterpreter(model.client(), MAPPER, ModelCallRetry.none())
-                .interpret(new QuizGenerationRequest(prompt, curriculum(LONG)));
+                .interpret(new QuizGenerationRequest(prompt, concepts));
     }
 
     private static QuizSpec explicitSpec(int total, List<ConceptInput> scope) {
