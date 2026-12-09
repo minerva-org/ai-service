@@ -6,15 +6,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -36,21 +41,82 @@ public class TaskStoreService {
             Logger.getLogger(TaskStoreService.class.getName());
 
     private final Map<String, TaskRecord> tasks = new ConcurrentHashMap<>();
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor executor;
     private final CurriculumGenerationService curriculumGenerationService;
     private final QuizGenerationService quizGenerationService;
     private final DocumentExtractionService documentExtractionService;
     private final ObjectMapper objectMapper;
+    private final AiModelClient chatClient;
+    private final int configuredConcurrency;
 
+    /** Una tarea a la vez, para pruebas. */
     public TaskStoreService(
             CurriculumGenerationService curriculumGenerationService,
             QuizGenerationService quizGenerationService,
             DocumentExtractionService documentExtractionService,
             ObjectMapper objectMapper) {
+        this(curriculumGenerationService, quizGenerationService,
+                documentExtractionService, objectMapper, null, 1);
+    }
+
+    /**
+     * Las tareas corren en paralelo hasta {@code ai.tasks.concurrency}. Con 0
+     * (automático) se usan tantas como slots tenga llama-server (--parallel),
+     * para que cada tarea tenga un slot y ninguna espere a que termine otra.
+     */
+    @Autowired
+    public TaskStoreService(
+            CurriculumGenerationService curriculumGenerationService,
+            QuizGenerationService quizGenerationService,
+            DocumentExtractionService documentExtractionService,
+            ObjectMapper objectMapper,
+            AiModelClient chatClient,
+            @Value("${ai.tasks.concurrency:0}") int configuredConcurrency) {
         this.curriculumGenerationService = curriculumGenerationService;
         this.quizGenerationService = quizGenerationService;
         this.documentExtractionService = documentExtractionService;
         this.objectMapper = objectMapper;
+        this.chatClient = chatClient;
+        this.configuredConcurrency = configuredConcurrency;
+        AtomicInteger threadNumber = new AtomicInteger();
+        this.executor = new ThreadPoolExecutor(
+                1, 1, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(
+                            runnable, "tarea-ia-" + threadNumber.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        this.executor.allowCoreThreadTimeOut(true);
+    }
+
+    /**
+     * Ajusta el pool antes de cada tarea: los slots solo se conocen cuando
+     * llama-server responde, y puede arrancar después que este servicio.
+     */
+    synchronized int adjustConcurrency() {
+        OptionalInt slots = chatClient == null
+                ? OptionalInt.empty()
+                : chatClient.maxConcurrentRequests();
+        int target = chatClient == null && configuredConcurrency > 0
+                ? configuredConcurrency
+                : CurriculumGenerationService.effectiveConcurrency(
+                        configuredConcurrency, slots);
+        int current = executor.getMaximumPoolSize();
+        if (target > current) {
+            executor.setMaximumPoolSize(target);
+            executor.setCorePoolSize(target);
+        } else if (target < current) {
+            executor.setCorePoolSize(target);
+            executor.setMaximumPoolSize(target);
+        }
+        if (target != current) {
+            LOGGER.log(Level.INFO,
+                    "TAREAS_CONCURRENCIA: tareasEnParalelo={0}, slotsLlama={1}",
+                    new Object[]{target,
+                            slots.isPresent() ? slots.getAsInt() : "desconocidos"});
+        }
+        return target;
     }
 
     public TaskDtos.CreateResponse create(TaskDtos.CreateRequest request) {
@@ -86,6 +152,7 @@ public class TaskStoreService {
                 "TAREA_CREADA: tareaId={0}, tipo={1}",
                 new Object[]{tareaId, record.tipo});
 
+        adjustConcurrency();
         Future<?> future = executor.submit(guarded(record, () -> {
             if ("QUIZ_GENERATE".equals(record.tipo)) {
                 runQuizTask(record, request.datos());
@@ -121,6 +188,7 @@ public class TaskStoreService {
                 Instant.now().plusSeconds(TTL_SECONDS),
                 null);
         tasks.put(tareaId, record);
+        adjustConcurrency();
         Future<?> future = executor.submit(guarded(record, () -> {
             update(record.tareaId, "PROCESANDO",
                     "Extrayendo estructura curricular", null, null);

@@ -604,6 +604,29 @@ acelera la propagación sin tocar nada más. Más contexto consume más VRAM; si
 está casi llena, baja el paralelismo o usa una cuantización menor. Sin estas
 variables, llama.cpp elige un contexto automático que puede quedar pequeño.
 
+Considera también la salida: cada slot debe alcanzar para la entrada más
+`LLAMACPP_MAX_OUTPUT_TOKENS` (4096 por defecto, incluido el razonamiento de
+Gemma 4). Medido en el servidor con una RTX 5070 de 12 GB:
+`LLAMA_CHAT_PARALLEL=4` con `LLAMA_CHAT_CTX_SIZE=65536` (16384 por slot) cabe en
+VRAM y satura la GPU con 4 consultas largas simultáneas, así que más slots no
+aumentan el rendimiento.
+
+### Tareas en paralelo
+
+Las tareas asíncronas (generar quiz, generar currículo, extraer documento)
+corren en un pool. Con `AI_TASK_CONCURRENCY=0` (por defecto) el pool usa tantos
+hilos como slots reporte llama-server en `/props`, así que dos docentes pueden
+generar un quiz al mismo tiempo sin esperar a que termine el otro. Si los slots
+no se pueden consultar, se usan 4. Un valor positivo es un tope fijo.
+
+```properties
+AI_TASK_CONCURRENCY=0
+```
+
+Al cambiar el pool se registra `TAREAS_CONCURRENCIA`. La revisión de conceptos
+de una tarea de currículo también usa los slots en paralelo; si coincide con
+otras tareas, llama-server pone en fila las llamadas que no tengan slot libre.
+
 Para medir dónde se va el tiempo, cada respuesta del chat registra
 `LLAMA_CPP_CHAT_RESPUESTA` con `tokensEntrada`, `tokensSalida`, `prefillMs` y
 `generacionMs`, y la propagación termina con `REVISION_CONCEPTOS_COMPLETADA`

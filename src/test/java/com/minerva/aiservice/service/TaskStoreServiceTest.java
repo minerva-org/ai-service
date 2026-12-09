@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -517,10 +518,74 @@ class TaskStoreServiceTest {
         assertEquals("COMPLETADA", awaitFinished(second.tareaId()).estado());
     }
 
+    @Test
+    void runsTasksInParallelUpToLlamaSlots() throws Exception {
+        AiModelClient chatClient = mock(AiModelClient.class);
+        when(chatClient.maxConcurrentRequests()).thenReturn(OptionalInt.of(2));
+        TaskStoreService parallelStore = new TaskStoreService(
+                curriculumService, quizService, documentExtractionService,
+                mapper, chatClient, 0);
+        // Cada extracción espera a que la otra también haya empezado:
+        // con un solo hilo, la segunda nunca arrancaría y ambas fallarían.
+        CountDownLatch bothRunning = new CountDownLatch(2);
+        when(documentExtractionService.extract(any(MultipartFile.class), any(Consumer.class)))
+                .thenAnswer(invocation -> {
+                    bothRunning.countDown();
+                    if (!bothRunning.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Las tareas no corrieron en paralelo.");
+                    }
+                    return new DocumentExtractionResponse(List.of());
+                });
+        MockMultipartFile upload = new MockMultipartFile(
+                "file", "plan.pdf", "application/pdf", new byte[]{1});
+        try {
+            var first = parallelStore.createDocumentExtraction(upload);
+            var second = parallelStore.createDocumentExtraction(upload);
+
+            assertEquals("COMPLETADA", awaitFinished(parallelStore, first.tareaId()).estado());
+            assertEquals("COMPLETADA", awaitFinished(parallelStore, second.tareaId()).estado());
+        } finally {
+            parallelStore.destroy();
+        }
+    }
+
+    @Test
+    void taskConcurrencyFollowsSlotsCapAndLateDiscovery() {
+        AiModelClient chatClient = mock(AiModelClient.class);
+        when(chatClient.maxConcurrentRequests())
+                .thenReturn(OptionalInt.empty(), OptionalInt.of(3));
+        TaskStoreService automatic = new TaskStoreService(
+                curriculumService, quizService, documentExtractionService,
+                mapper, chatClient, 0);
+        AiModelClient fourSlots = mock(AiModelClient.class);
+        when(fourSlots.maxConcurrentRequests()).thenReturn(OptionalInt.of(4));
+        TaskStoreService capped = new TaskStoreService(
+                curriculumService, quizService, documentExtractionService,
+                mapper, fourSlots, 2);
+        try {
+            // Sin respuesta de llama-server todavía: valor por defecto.
+            assertEquals(4, automatic.adjustConcurrency());
+            // Cuando llama-server responde, el pool se ajusta a sus slots.
+            assertEquals(3, automatic.adjustConcurrency());
+            // Un tope configurado menor que los slots manda.
+            assertEquals(2, capped.adjustConcurrency());
+            // El constructor de pruebas conserva una tarea a la vez.
+            assertEquals(1, store.adjustConcurrency());
+        } finally {
+            automatic.destroy();
+            capped.destroy();
+        }
+    }
+
     private TaskDtos.StatusResponse awaitFinished(String tareaId) throws InterruptedException {
+        return awaitFinished(store, tareaId);
+    }
+
+    private static TaskDtos.StatusResponse awaitFinished(
+            TaskStoreService taskStore, String tareaId) throws InterruptedException {
         TaskDtos.StatusResponse status = null;
         for (int i = 0; i < 200; i++) {
-            status = store.get(tareaId);
+            status = taskStore.get(tareaId);
             if ("COMPLETADA".equals(status.estado()) || "ERROR".equals(status.estado())) {
                 return status;
             }
