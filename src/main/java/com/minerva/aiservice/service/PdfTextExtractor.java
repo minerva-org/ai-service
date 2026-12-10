@@ -1,5 +1,6 @@
 package com.minerva.aiservice.service;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Locale;
@@ -8,6 +9,7 @@ import java.util.logging.Logger;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
@@ -25,6 +27,8 @@ public class PdfTextExtractor {
 
     private static final byte[] PDF_SIGNATURE = "%PDF-".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
     private static final int SIGNATURE_SEARCH_LIMIT = 1024;
+    private static final String PASSWORD_PROTECTED_MESSAGE =
+            "Password-protected PDFs are not supported; remove the password and upload it again.";
     private static final Logger LOGGER =
             Logger.getLogger(PdfTextExtractor.class.getName());
 
@@ -43,14 +47,20 @@ public class PdfTextExtractor {
             throw new InvalidPdfException("File content is not a PDF.");
         }
         try (PDDocument document = Loader.loadPDF(content)) {
-            if (document.isEncrypted()) {
-                throw new InvalidPdfException("Encrypted PDFs are not supported.");
-            }
             if (document.getNumberOfPages() > maxPages) {
                 throw new PdfPageLimitException(
                         "PDF exceeds the maximum page count for native model input.");
             }
+            if (document.isEncrypted()) {
+                // Solo restricciones de propietario: se entrega una copia sin cifrado.
+                document.setAllSecurityToBeRemoved(true);
+                ByteArrayOutputStream decrypted = new ByteArrayOutputStream(content.length);
+                document.save(decrypted);
+                return decrypted.toByteArray();
+            }
             return content;
+        } catch (InvalidPasswordException exception) {
+            throw new InvalidPdfException(PASSWORD_PROTECTED_MESSAGE, exception);
         } catch (IOException exception) {
             throw new InvalidPdfException("PDF could not be parsed.", exception);
         }
@@ -79,10 +89,10 @@ public class PdfTextExtractor {
             throw new InvalidPdfException("File content is not a PDF.");
         }
 
+        // Un PDF cifrado solo con restricciones de propietario abre sin contraseña y
+        // PDFBox lo descifra al cargarlo; uno que pide contraseña lanza
+        // InvalidPasswordException.
         try (PDDocument document = Loader.loadPDF(content)) {
-            if (document.isEncrypted()) {
-                throw new InvalidPdfException("Encrypted PDFs are not supported.");
-            }
             StringBuilder structured = new StringBuilder();
             for (int pageNumber = 1;
                     pageNumber <= document.getNumberOfPages();
@@ -109,6 +119,8 @@ public class PdfTextExtractor {
                 throw new NoExtractableTextException("PDF has no selectable text; OCR is not supported.");
             }
             return text;
+        } catch (InvalidPasswordException exception) {
+            throw new InvalidPdfException(PASSWORD_PROTECTED_MESSAGE, exception);
         } catch (IOException exception) {
             throw new InvalidPdfException("PDF could not be parsed.", exception);
         }

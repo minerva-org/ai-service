@@ -6,7 +6,10 @@ import static org.mockito.Mockito.*;
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
 
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
@@ -87,6 +90,61 @@ class PdfTextExtractorTest {
 
             assertTrue(error.getMessage().contains("OCR"));
         }
+    }
+
+    private static byte[] encryptedPdf(String userPassword) throws Exception {
+        try (PDDocument pdf = new PDDocument(); var bytes = new ByteArrayOutputStream()) {
+            PDPage page = new PDPage();
+            pdf.addPage(page);
+            try (var content = new PDPageContentStream(pdf, page)) {
+                content.beginText();
+                content.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                content.newLineAtOffset(20, 700);
+                content.showText("Unidad Calculo Integral");
+                content.endText();
+            }
+            AccessPermission permissions = new AccessPermission();
+            permissions.setCanExtractContent(false);
+            permissions.setCanPrint(false);
+            StandardProtectionPolicy policy =
+                    new StandardProtectionPolicy("propietario", userPassword, permissions);
+            policy.setEncryptionKeyLength(128);
+            pdf.protect(policy);
+            pdf.save(bytes);
+            return bytes.toByteArray();
+        }
+    }
+
+    // Input: PDF cifrado solo con restricciones (abre sin contraseña).
+    // Resultado esperado: se extrae el texto y validateAndRead devuelve una copia sin cifrado.
+    @Test
+    void acceptsOwnerRestrictedPdfThatOpensWithoutPassword() throws Exception {
+        byte[] content = encryptedPdf("");
+
+        String text = extractor.extract(new MockMultipartFile(
+                "file", "programa.pdf", "application/pdf", content));
+        assertTrue(text.contains("Unidad Calculo Integral"));
+
+        byte[] decrypted = extractor.validateAndRead(new MockMultipartFile(
+                "file", "programa.pdf", "application/pdf", content), 100);
+        try (PDDocument reopened = Loader.loadPDF(decrypted)) {
+            assertFalse(reopened.isEncrypted());
+        }
+    }
+
+    // Input: PDF que pide contraseña para abrirse.
+    // Resultado esperado: InvalidPdfException con mensaje claro.
+    @Test
+    void rejectsPasswordProtectedPdf() throws Exception {
+        byte[] content = encryptedPdf("secreta");
+
+        var error = assertThrows(PdfTextExtractor.InvalidPdfException.class,
+                () -> extractor.extract(new MockMultipartFile(
+                        "file", "protegido.pdf", "application/pdf", content)));
+        assertTrue(error.getMessage().contains("Password-protected"));
+        assertThrows(PdfTextExtractor.InvalidPdfException.class,
+                () -> extractor.validateAndRead(new MockMultipartFile(
+                        "file", "protegido.pdf", "application/pdf", content), 100));
     }
 
     @Test
