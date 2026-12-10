@@ -256,6 +256,14 @@ final class QuizRequestInterpreter {
                     + " preguntas; el máximo por quiz es " + MAX_QUESTIONS + ".");
         }
 
+        // Varias unidades sin reparto ("un quiz de la unidad 1 y 2"): el total se
+        // reparte parejo entre ellas. Si no, un solo bloque se llenaría con la
+        // unidad que tenga más contenido y la otra quedaría fuera sin aviso.
+        if (cuotas.isEmpty() && elemento == Elemento.NINGUNO && units.size() >= 2
+                && topics.isEmpty() && namedConcepts.isEmpty()) {
+            cuotas = cuotasParejas(units, total);
+        }
+
         String description = cuotas.isEmpty()
                 ? describe(units, topics.values(), namedConcepts.values())
                 : cuotas.stream()
@@ -269,6 +277,20 @@ final class QuizRequestInterpreter {
         return new QuizSpec(requested, total, limited, elemento, porElemento,
                 List.copyOf(scope), description, List.copyOf(warnings),
                 perElement.isPresent() || explicit.isPresent(), cuotas);
+    }
+
+    /** Reparte el total parejo entre las unidades; las primeras reciben el sobrante. */
+    static List<Cuota> cuotasParejas(List<Integer> units, int total) {
+        List<Cuota> result = new ArrayList<>();
+        int base = total / units.size();
+        int extra = total % units.size();
+        for (int i = 0; i < units.size(); i++) {
+            int cantidad = base + (i < extra ? 1 : 0);
+            if (cantidad > 0) {
+                result.add(new Cuota(cantidad, List.of(units.get(i))));
+            }
+        }
+        return result;
     }
 
     /** Cuotas por unidad; si la suma pasa del máximo, se reducen en proporción. */

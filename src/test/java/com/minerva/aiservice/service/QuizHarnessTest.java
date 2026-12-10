@@ -237,6 +237,60 @@ class QuizHarnessTest {
     }
 
     @Test
+    void quizForSeveralUnitsSplitsTheTotalEvenly() {
+        List<ConceptInput> concepts = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            concepts.add(concept("u1c" + i, "U1 subtema " + i, 1, "T1-" + (i % 3), LONG.repeat(20)));
+        }
+        for (int i = 1; i <= 6; i++) {
+            concepts.add(concept("u2c" + i, "U2 subtema " + i, 2, "T2-" + (i % 2), LONG.repeat(20)));
+        }
+        concepts.add(concept("u3c1", "U3 subtema", 3, "T3", LONG.repeat(20)));
+        QuizSpec spec = interpret("Generame un quiz para la unidad 1 y 2", "{}", concepts);
+
+        assertEquals(10, spec.total());
+        assertEquals(2, spec.cuotas().size());
+        var plan = QuizCoveragePlanner.plan(spec);
+        Map<Integer, Integer> byUnit = new java.util.TreeMap<>();
+        plan.slots().forEach(slot -> byUnit.merge(slot.concept.unidadNumero(), slot.objetivo, Integer::sum));
+        assertEquals(5, byUnit.get(1));
+        assertEquals(5, byUnit.get(2));
+        assertEquals(0, byUnit.getOrDefault(3, 0));
+        assertTrue(plan.advertencias().isEmpty());
+    }
+
+    @Test
+    void quizForSeveralUnitsWarnsWhenOneHasNoContent() {
+        List<ConceptInput> concepts = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            concepts.add(concept("u1c" + i, "U1 subtema " + i, 1, "T1-" + (i % 3), LONG.repeat(20)));
+        }
+        for (int i = 1; i <= 3; i++) {
+            concepts.add(concept("u2c" + i, "U2 subtema " + i, 2, "T2", null));
+        }
+        QuizSpec spec = interpret("Generame un quiz para la unidad 1 y 2", "{}", concepts);
+        var plan = QuizCoveragePlanner.plan(spec);
+
+        Map<Integer, Integer> byUnit = new java.util.TreeMap<>();
+        plan.slots().forEach(slot -> byUnit.merge(slot.concept.unidadNumero(), slot.objetivo, Integer::sum));
+        assertEquals(5, byUnit.get(1));
+        assertEquals(0, byUnit.getOrDefault(2, 0));
+        assertEquals(1, plan.advertencias().size());
+        String aviso = plan.advertencias().get(0);
+        assertTrue(aviso.contains("Unidad 2"), aviso);
+        assertTrue(aviso.contains("U2 subtema 1"), aviso);
+    }
+
+    @Test
+    void severalUnitsSplitAlsoAppliesToExplicitCounts() {
+        QuizSpec spec = interpret("Quiz de 9 preguntas de las unidades 1, 2 y 3", "{}",
+                List.of(concept("a", "A", 1, "T1", LONG.repeat(20)),
+                        concept("b", "B", 2, "T2", LONG.repeat(20)),
+                        concept("c", "C", 3, "T3", LONG.repeat(20))));
+        assertEquals(List.of(3, 3, 3), spec.cuotas().stream().map(cuota -> cuota.cantidad()).toList());
+    }
+
+    @Test
     void breakdownWinsOverMismatchedTotalAndWarns() {
         QuizSpec spec = interpret(
                 "Quiz de 15 preguntas: 5 de la unidad 1 y 5 de la unidad 2", "{}");
